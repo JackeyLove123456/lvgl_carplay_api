@@ -13,7 +13,7 @@ music_list_p saved_current_music = NULL;
 // 保存当前播放进度的全局变量
 static int saved_current_time = 0;
 static lv_timer_t *menu_music_timer = NULL;
-static music_list_p music_list_head = NULL;
+music_list_p music_list_head = NULL;
 
 // 菜单界面音乐定时器回调
 static void menu_music_timer_cb(lv_timer_t *timer) {

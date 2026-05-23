@@ -24,6 +24,10 @@ static int album_rotate_angle = 0;
 static lv_timer_t *rotate_timer = NULL;
 #endif
 
+// 搜索相关回调声明
+static void music_search_ta_event_cb(lv_event_t *e);
+static void open_search_cb(lv_event_t *e);
+
 // HTTP请求函数
 static char* http_get(const char *host, int port, const char *path) {
     int sockfd = socket(AF_INET, SOCK_STREAM, 0);
@@ -116,6 +120,12 @@ char* search_song(const char *song_name, const char *artist)
     int sockfd = socket(AF_INET, SOCK_STREAM, 0);
     if (sockfd < 0) return NULL;
 
+    struct timeval timeout;
+    timeout.tv_sec = 2;
+    timeout.tv_usec = 0;
+    setsockopt(sockfd, SOL_SOCKET, SO_SNDTIMEO, (char *)&timeout, sizeof(timeout));
+    setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, (char *)&timeout, sizeof(timeout));
+
     struct sockaddr_in server_addr;
     server_addr.sin_family = AF_INET;
     server_addr.sin_port = htons(3300);
@@ -123,6 +133,7 @@ char* search_song(const char *song_name, const char *artist)
 
     if (connect(sockfd, (struct sockaddr *)&server_addr, sizeof(server_addr)) < 0) {
         close(sockfd);
+        printf("search_song: connect failed\n");
         return NULL;
     }
 
@@ -140,30 +151,40 @@ char* search_song(const char *song_name, const char *artist)
     while ((n = recv(sockfd, recv_buf + strlen(recv_buf), sizeof(recv_buf)-strlen(recv_buf)-1, 0)) > 0);
     close(sockfd);
 
-    // ================================
-    // 严格按照你的真实JSON顺序解析
-    // 1. singer
-    // 2. songmid
-    // 3. songname
-    // ================================
     char *ptr = recv_buf;
 
     while (1)
     {
-        // 1. 找 singer
-        char *singer_block = strstr(ptr, "\"singer\":[");
+        // 顺序：albummid → interval → singer → songmid
+        char *albummid_str = strstr(ptr, "\"albummid\":\"");
+        if (!albummid_str) break;
+
+        char *interval_str = strstr(albummid_str, "\"interval\":");
+        if (!interval_str) break;
+
+        char *singer_block = strstr(interval_str, "\"singer\":[");
         if (!singer_block) break;
 
-        // 2. 在 singer 后面 找 songmid
         char *songmid_str = strstr(singer_block, "\"songmid\":\"");
         if (!songmid_str) break;
 
-        // 3. 在 songmid 后面 找 songname
         char *songname_str = strstr(songmid_str, "\"songname\":\"");
         if (!songname_str) break;
 
-        // 解析完这一组，指针跳到 songname 后面，继续下一组
         ptr = songname_str + 1;
+
+        // --------------------------
+        // 提取 albummid
+        // --------------------------
+        char albummid[128] = {0};
+        char *am_end = strchr(albummid_str + 12, '"');
+        if (am_end) strncpy(albummid, albummid_str + 12, am_end - (albummid_str + 12));
+
+        // --------------------------
+        // 提取 interval  +11 ✅
+        // --------------------------
+        int interval = 0;
+        sscanf(interval_str + 11, "%d", &interval);  // 这里改成 +11
 
         // --------------------------
         // 提取 songmid
@@ -180,21 +201,21 @@ char* search_song(const char *song_name, const char *artist)
         if (n_end) strncpy(songname, songname_str + 12, n_end - (songname_str + 12));
 
         // --------------------------
-        // 提取 第一个歌手 name
+        // 提取歌手名
         // --------------------------
         char singer_name[256] = {0};
         char *name_str = strstr(singer_block, "\"name\":\"");
-        if (name_str && name_str < songmid_str)
+        if (name_str)
         {
             char *a_end = strchr(name_str + 8, '"');
             if (a_end) strncpy(singer_name, name_str + 8, a_end - (name_str + 8));
         }
 
-        printf("【匹配】歌名：%s\n【匹配】歌手：%s\n【songmid】：%s\n",
-               songname, singer_name, songmid);
+        printf("【匹配】歌名：%s\n【匹配】歌手：%s\n【songmid】：%s\n【albummid】：%s\n【时长】：%d秒\n",
+               songname, singer_name, songmid, albummid, interval);
 
         // --------------------------
-        // 规则：歌名包含 + 歌手包含 就成功
+        // 匹配成功，只返回 songmid
         // --------------------------
         if (strstr(songname, song_name) && strstr(singer_name, artist))
         {
@@ -565,6 +586,8 @@ void music_stop_timers(void)
 
 void music_start(void)
 {
+    printf("music_start: entering\n");
+    
     // 释放之前的歌词
     if (current_lyrics) {
         free_lyrics(current_lyrics);
@@ -606,6 +629,22 @@ void music_start(void)
     lv_obj_center(back_label);
     lv_obj_add_event_cb(back_btn, back_event_handler, LV_EVENT_CLICKED, NULL);
     lv_obj_move_foreground(back_btn);
+
+    // 添加搜索按钮
+    lv_obj_t *search_btn = lv_btn_create(lv_scr_act());
+    lv_obj_set_size(search_btn, 80, 30);
+    lv_obj_set_pos(search_btn, disp_w - 100, 20);
+    lv_obj_set_style_border_width(search_btn, 0, 0);
+    lv_obj_set_style_bg_color(search_btn, lv_color_hex(0xFF69B4), 0);
+    lv_obj_set_style_radius(search_btn, 5, 0);
+
+    lv_obj_t *search_label = lv_label_create(search_btn);
+    lv_label_set_text(search_label, "搜索");
+    lv_obj_set_style_text_font(search_label, &chinese_ziku, 0);
+    lv_obj_set_style_text_color(search_label, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_center(search_label);
+    lv_obj_add_event_cb(search_btn, open_search_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_move_foreground(search_btn);
 
     music_list_p current = menu_ui.current_music;
     if (!current) {
@@ -649,11 +688,16 @@ void music_start(void)
     lv_obj_set_style_text_color(artist_label, lv_color_hex(0xAAAAAA), 0);
     lv_obj_set_pos(artist_label, 280, 80);
 
-    // 从API获取歌词
+    // 从API获取歌词（非阻塞模式）
+    printf("music_start: trying to get lyrics for %s\n", current->music.title);
     char *songmid = search_song(current->music.title, current->music.artist);
+    printf("music_start: songmid = %s\n", songmid ? songmid : "NULL");
     if (songmid) {
         current_lyrics = get_lyrics(songmid);
+        printf("music_start: lyrics count = %d\n", current_lyrics ? current_lyrics->count : 0);
         free(songmid);
+    } else {
+        printf("music_start: failed to get songmid\n");
     }
 
     // 歌词显示区域
@@ -749,4 +793,362 @@ void music_start(void)
     lv_obj_set_size(next_img, 30, 30);
     lv_obj_center(next_img);
     lv_obj_add_event_cb(next_btn, music_next_cb, LV_EVENT_CLICKED, NULL);
+}
+
+// 搜索歌曲返回结果列表
+// 直接使用你已定义的 search_results_t / search_result_t
+search_results_t* search_song_batch(const char *song_name)
+{
+    printf("\n【批量搜索】歌名=%s\n", song_name);
+
+    // 分配结果内存
+    search_results_t *result = malloc(sizeof(search_results_t));
+    result->count = 0;
+    // 最多取前5个
+    result->items = malloc(sizeof(search_result_t) * 5);
+
+    char encoded_name[256];
+    url_encode(encoded_name, song_name);
+
+    int sockfd = socket(AF_INET, SOCK_STREAM, 0);
+    if (sockfd < 0) {
+        free(result->items);
+        free(result);
+        return NULL;
+    }
+
+    // 超时设置
+    struct timeval timeout = {2, 0};
+    setsockopt(sockfd, SOL_SOCKET, SO_SNDTIMEO, (char*)&timeout, sizeof(timeout));
+    setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, (char*)&timeout, sizeof(timeout));
+
+    struct sockaddr_in server_addr;
+    server_addr.sin_family = AF_INET;
+    server_addr.sin_port = htons(3300);
+    inet_pton(AF_INET, "192.168.60.16", &server_addr.sin_addr);
+
+    if (connect(sockfd, (struct sockaddr*)&server_addr, sizeof(server_addr)) < 0) {
+        close(sockfd);
+        free(result->items);
+        free(result);
+        return NULL;
+    }
+
+    // HTTP 请求
+    char req[1024];
+    snprintf(req, sizeof(req),
+        "GET /search?key=%s HTTP/1.1\r\n"
+        "Host: 192.168.60.16\r\n"
+        "Connection: close\r\n\r\n",
+        encoded_name);
+
+    send(sockfd, req, strlen(req), 0);
+
+    // 你原来的 4096 缓冲区不变
+    char recv_buf[4096] = {0};
+    int n;
+    while ((n = recv(sockfd, recv_buf + strlen(recv_buf), sizeof(recv_buf)-strlen(recv_buf)-1, 0)) > 0);
+    close(sockfd);
+
+    char *ptr = recv_buf;
+
+    while (result->count < 5)
+    {
+        // 1. 找 singer 块
+        char *singer_block = strstr(ptr, "\"singer\":[");
+        if (!singer_block) break;
+
+        // 2. 找 songmid
+        char *songmid_str = strstr(singer_block, "\"songmid\":\"");
+        if (!songmid_str) break;
+
+        // 3. 找 songname
+        char *songname_str = strstr(songmid_str, "\"songname\":\"");
+        if (!songname_str) break;
+
+        ptr = songname_str + 1;
+
+        // 提取 songmid
+        char songmid[50] = {0};
+        char *m_end = strchr(songmid_str + 11, '"');
+        if (m_end)
+            strncpy(songmid, songmid_str + 11, m_end - (songmid_str + 11));
+
+        // 提取 songname
+        char songname[100] = {0};
+        char *n_end = strchr(songname_str + 12, '"');
+        if (n_end)
+            strncpy(songname, songname_str + 12, n_end - (songname_str + 12));
+
+        // 提取歌手（用你之前修正后的 +8）
+        char singer_name[100] = {0};
+        char *name_str = strstr(singer_block, "\"name\":\"");
+        if (name_str && name_str < songmid_str)
+        {
+            char *a_end = strchr(name_str + 8, '"');
+            if (a_end)
+                strncpy(singer_name, name_str + 8, a_end - (name_str + 8));
+        }
+
+        // 保存到你的结构体
+        strncpy(result->items[result->count].songmid, songmid, sizeof(result->items[result->count].songmid)-1);
+        strncpy(result->items[result->count].songname, songname, sizeof(result->items[result->count].songname)-1);
+        strncpy(result->items[result->count].artist, singer_name, sizeof(result->items[result->count].artist)-1);
+        // interval 先填个默认值
+        result->items[result->count].interval = 180;
+
+        printf("【找到第%d首】%s - %s | %s\n",
+               result->count + 1,
+               songname, singer_name, songmid);
+
+        result->count++;
+    }
+
+    return result;
+}
+
+// 释放搜索结果
+void free_search_results(search_results_t *results) {
+    if (results) {
+        if (results->items) {
+            free(results->items);
+        }
+        free(results);
+    }
+}
+
+// 静态变量：搜索结果
+static search_results_t *current_search_results = NULL;
+static lv_obj_t *search_list = NULL;
+
+// 搜索结果项点击回调
+static void search_item_cb(lv_event_t *e) {
+    search_result_t *result = (search_result_t*)lv_event_get_user_data(e);
+    printf("【点击歌曲】%s - %s\n", result->songname, result->artist);
+
+    // 创建新的音乐项
+    music_item_t new_music;
+    new_music.index = music_count + 1;
+    strncpy(new_music.title, result->songname, sizeof(new_music.title) - 1);
+    strncpy(new_music.artist, result->artist, sizeof(new_music.artist) - 1);
+    strncpy(new_music.img, "S:/IOT/tao/picture/album2.jpg", sizeof(new_music.img) - 1);
+    new_music.time = result->interval;
+
+    // 添加到链表
+    extern music_list_p music_list_head;
+    insert_node_tail(music_list_head, new_music);
+    music_count++;
+
+    printf("✅ 已添加到播放列表：%s\n", new_music.title);
+
+    // 返回音乐播放器
+    music_start();
+}
+
+// 搜索按钮回调
+static void search_btn_cb(lv_event_t *e) {
+    lv_obj_t *textarea = (lv_obj_t*)lv_event_get_user_data(e);
+    const char *text = lv_textarea_get_text(textarea);
+    
+    if (strlen(text) == 0) {
+        printf("请输入搜索关键词\n");
+        return;
+    }
+
+    // 安全清空旧列表（不用宏，直接循环）
+    if (search_list != NULL) {
+        uint32_t i = 0;
+        lv_obj_t *child;
+        do {
+            child = lv_obj_get_child(search_list, i);
+            if (child) {
+                lv_obj_remove_event_cb(child, search_item_cb);
+                i++;
+            }
+        } while (child != NULL);
+        lv_obj_clean(search_list);
+    }
+
+    // 释放旧的搜索结果
+    if (current_search_results != NULL) {
+        free_search_results(current_search_results);
+        current_search_results = NULL;
+    }
+
+    // 执行搜索
+    current_search_results = search_song_batch(text);
+    if (!current_search_results || current_search_results->count == 0) {
+        printf("未找到搜索结果\n");
+        return;
+    }
+
+    // 显示搜索结果到列表
+    for (int i = 0; i < current_search_results->count; i++) {
+        lv_obj_t *item = lv_btn_create(search_list);
+        lv_obj_set_size(item, lv_pct(100), 60);
+        lv_obj_set_style_bg_color(item, lv_color_hex(0xF0F0F0), 0);
+        lv_obj_set_style_border_width(item, 0, 0);
+        lv_obj_set_style_radius(item, 5, 0);
+
+        // 歌名
+        lv_obj_t *songname_label = lv_label_create(item);
+        lv_label_set_text(songname_label, current_search_results->items[i].songname);
+        lv_obj_set_style_text_font(songname_label, &chinese, 0);
+        lv_obj_set_style_text_color(songname_label, lv_color_hex(0x333333), 0);
+        lv_obj_set_pos(songname_label, 10, 5);
+        lv_label_set_long_mode(songname_label, LV_LABEL_LONG_DOT);
+        lv_obj_set_width(songname_label, 480);
+
+        // 歌手
+        lv_obj_t *artist_label = lv_label_create(item);
+        lv_label_set_text(artist_label, current_search_results->items[i].artist);
+        lv_obj_set_style_text_font(artist_label, &chinese_ziku, 0);
+        lv_obj_set_style_text_color(artist_label, lv_color_hex(0x888888), 0);
+        lv_obj_set_pos(artist_label, 10, 35);
+
+        // 绑定点击事件
+        lv_obj_add_event_cb(item, search_item_cb, LV_EVENT_CLICKED, &current_search_results->items[i]);
+    }
+}
+
+// 搜索界面返回回调
+static void search_back_cb(lv_event_t *e) {
+    // 安全清空列表（不用宏，直接循环）
+    if (search_list != NULL) {
+        uint32_t i = 0;
+        lv_obj_t *child;
+        do {
+            child = lv_obj_get_child(search_list, i);
+            if (child) {
+                lv_obj_remove_event_cb(child, search_item_cb);
+                i++;
+            }
+        } while (child != NULL);
+        lv_obj_clean(search_list);
+    }
+
+    // 释放搜索结果
+    if (current_search_results != NULL) {
+        free_search_results(current_search_results);
+        current_search_results = NULL;
+    }
+
+    // 返回播放界面
+    music_start();
+}
+
+// 音乐搜索界面
+void music_search_screen(void) {
+    lv_coord_t disp_w = lv_disp_get_hor_res(NULL);
+    lv_coord_t disp_h = lv_disp_get_ver_res(NULL);
+
+    // 清空屏幕
+    lv_obj_clean(lv_scr_act());
+
+    // 设置背景
+    lv_obj_t *bg = lv_obj_create(lv_scr_act());
+    lv_obj_set_size(bg, disp_w, disp_h);
+    lv_obj_set_pos(bg, 0, 0);
+    lv_obj_set_style_border_width(bg, 0, 0);
+    lv_obj_set_style_bg_color(bg, lv_color_hex(0xFFFFFF), 0);
+
+    // 返回按钮
+    lv_obj_t *back_btn = lv_btn_create(lv_scr_act());
+    lv_obj_set_size(back_btn, 80, 30);
+    lv_obj_set_pos(back_btn, 20, 20);
+    lv_obj_set_style_bg_color(back_btn, lv_color_hex(0x333333), 0);
+    lv_obj_set_style_radius(back_btn, 5, 0);
+    lv_obj_set_style_border_width(back_btn, 0, 0);
+
+    lv_obj_t *back_label = lv_label_create(back_btn);
+    lv_label_set_text(back_label, "返回");
+    lv_obj_set_style_text_font(back_label, &chinese_ziku, 0);
+    lv_obj_set_style_text_color(back_label, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_center(back_label);
+    lv_obj_add_event_cb(back_btn, search_back_cb, LV_EVENT_CLICKED, NULL);
+
+    // 搜索栏
+    lv_obj_t *search_area = lv_obj_create(lv_scr_act());
+    lv_obj_set_size(search_area, disp_w - 120, 50);
+    lv_obj_set_pos(search_area, 100, 20);
+    lv_obj_set_style_bg_color(search_area, lv_color_hex(0xF5F5F5), 0);
+    lv_obj_set_style_radius(search_area, 25, 0);
+    lv_obj_set_style_border_width(search_area, 0, 0);
+
+    // 搜索输入框
+    lv_obj_t *textarea = lv_textarea_create(lv_scr_act());
+    lv_obj_set_size(textarea, disp_w - 200, 50);
+    lv_obj_set_pos(textarea, 100, 20);
+    lv_textarea_set_placeholder_text(textarea, "请输入歌名搜索...");
+    lv_obj_set_style_text_font(textarea, &chinese, 0);
+    lv_obj_set_style_bg_color(textarea, lv_color_hex(0xF5F5F5), 0);
+    lv_obj_set_style_border_width(textarea, 0, 0);
+    lv_textarea_set_one_line(textarea, true);
+
+    // 创建虚拟键盘（底部居中，初始隐藏）
+    static lv_obj_t *kb = NULL;
+    if (kb) {
+        lv_obj_del(kb);
+    }
+    kb = lv_keyboard_create(lv_scr_act());
+    lv_obj_set_size(kb, disp_w, 240);
+    lv_obj_align(kb, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_keyboard_set_mode(kb, LV_KEYBOARD_MODE_TEXT_LOWER);
+    lv_obj_add_flag(kb, LV_OBJ_FLAG_HIDDEN);
+    
+    // 为输入框添加焦点事件回调
+    lv_obj_add_event_cb(textarea, music_search_ta_event_cb, LV_EVENT_ALL, kb);
+
+    // 搜索按钮
+    lv_obj_t *search_btn = lv_btn_create(lv_scr_act());
+    lv_obj_set_size(search_btn, 80, 40);
+    lv_obj_set_pos(search_btn, disp_w - 90, 25);
+    lv_obj_set_style_bg_color(search_btn, lv_color_hex(0xFF69B4), 0);
+    lv_obj_set_style_radius(search_btn, 20, 0);
+    lv_obj_set_style_border_width(search_btn, 0, 0);
+
+    lv_obj_t *search_label = lv_label_create(search_btn);
+    lv_label_set_text(search_label, "搜索");
+    lv_obj_set_style_text_font(search_label, &chinese_ziku, 0);
+    lv_obj_set_style_text_color(search_label, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_center(search_label);
+    lv_obj_add_event_cb(search_btn, search_btn_cb, LV_EVENT_CLICKED, textarea);
+
+    // 搜索结果列表（放在搜索栏下方、键盘上方）
+    search_list = lv_obj_create(lv_scr_act());
+    lv_obj_set_size(search_list, disp_w - 40, disp_h - 180);
+    lv_obj_set_pos(search_list, 20, 80);
+    lv_obj_set_style_bg_color(search_list, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_border_width(search_list, 0, 0);
+    lv_obj_set_flex_flow(search_list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_all(search_list, 0, 0);
+    lv_obj_set_style_pad_gap(search_list, 5, 0);
+}
+
+// 搜索输入框事件回调（显示/隐藏键盘）
+static void music_search_ta_event_cb(lv_event_t *e) {
+    lv_event_code_t code = lv_event_get_code(e);
+    lv_obj_t *ta = lv_event_get_target(e);
+    lv_obj_t *kb = (lv_obj_t*)lv_event_get_user_data(e);
+    
+    if (code == LV_EVENT_FOCUSED) {
+        // 输入框获得焦点，显示键盘
+        if (kb != NULL) {
+            lv_keyboard_set_textarea(kb, ta);
+            lv_obj_clear_flag(kb, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_move_foreground(kb);
+        }
+    }
+    else if (code == LV_EVENT_DEFOCUSED) {
+        // 输入框失去焦点，隐藏键盘
+        if (kb != NULL) {
+            lv_keyboard_set_textarea(kb, NULL);
+            lv_obj_add_flag(kb, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+}
+
+// 搜索按钮回调（从音乐播放器界面）
+static void open_search_cb(lv_event_t *e) {
+    music_search_screen();
 }

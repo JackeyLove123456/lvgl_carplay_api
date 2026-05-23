@@ -21,6 +21,20 @@ typedef struct {
     int count;           // 歌词行数
 } lyrics_t;
 
+// 搜索结果项
+typedef struct {
+    char songmid[50];
+    char songname[100];
+    char artist[100];
+    int interval;
+} search_result_t;
+
+// 搜索结果列表
+typedef struct {
+    search_result_t *items;
+    int count;
+} search_results_t;
+
 // 音乐应用启动函数
 void music_start(void);
 
@@ -38,5 +52,14 @@ const char* get_current_lyric(lyrics_t *lyrics, int current_time);
 
 // 释放歌词内存
 void free_lyrics(lyrics_t *lyrics);
+
+// 搜索歌曲返回结果列表
+search_results_t* search_songs(const char *song_name);
+
+// 释放搜索结果
+void free_search_results(search_results_t *results);
+
+// 音乐搜索界面
+void music_search_screen(void);
 
 #endif
