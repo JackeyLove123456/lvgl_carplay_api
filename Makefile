@@ -4,8 +4,8 @@
 CC = arm-linux-gcc
 LVGL_DIR_NAME ?= lvgl
 LVGL_DIR ?= ${shell pwd}
-CFLAGS ?= -O3 -g0   -I$(LVGL_DIR)/ -Wall  -std=gnu99
-LDFLAGS ?= -lm 
+CFLAGS ?= -O3 -g0   -I$(LVGL_DIR)/ -I./include -Wall  -std=gnu99
+LDFLAGS ?= -lm -lpthread
 BIN = bin/demo
 
 

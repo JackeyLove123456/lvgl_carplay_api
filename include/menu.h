@@ -8,25 +8,13 @@
 #include "lv_drivers/indev/evdev.h"
 #include "lv_font_source_han_sans_bold.h"
 #include "app.h"
+#include "map.h"
+#include "list.h"
 
 #include <unistd.h>
 #include <pthread.h>
 #include <time.h>
 #include <sys/time.h>
-
-typedef struct {
-    int index;
-    char title[50];
-    char img[50];
-    char artist[50];
-    int time;
-} music_item_t;
-
-typedef struct music_list{
-    music_item_t music;
-    struct music_list *next_node;
-    struct music_list *prev_node;
-}music_list_t, *music_list_p;
 
 // 主界面结构体
 typedef struct {
@@ -55,7 +43,6 @@ typedef struct {
 
 extern menu_ui_t menu_ui;
 
-extern music_list_p music_list_init(void);
 
 // 引用 menu.c 中的全局时间变量
 extern int global_hour;
