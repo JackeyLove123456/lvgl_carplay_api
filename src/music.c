@@ -1,4 +1,5 @@
 #include "../include/music.h"
+#include "../include/net.h"
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -27,88 +28,6 @@ static lv_timer_t *rotate_timer = NULL;
 // 搜索相关回调声明
 static void music_search_ta_event_cb(lv_event_t *e);
 static void open_search_cb(lv_event_t *e);
-
-// HTTP请求函数
-static char* http_get(const char *host, int port, const char *path) {
-    int sockfd = socket(AF_INET, SOCK_STREAM, 0);
-    if (sockfd < 0) {
-        printf("socket create failed\n");
-        return NULL;
-    }
-
-    struct sockaddr_in server_addr;
-    memset(&server_addr, 0, sizeof(server_addr));
-    server_addr.sin_family = AF_INET;
-    server_addr.sin_port = htons(port);
-    if (inet_pton(AF_INET, host, &server_addr.sin_addr) <= 0) {
-        printf("invalid address\n");
-        close(sockfd);
-        return NULL;
-    }
-
-    if (connect(sockfd, (struct sockaddr*)&server_addr, sizeof(server_addr)) < 0) {
-        printf("connect failed\n");
-        close(sockfd);
-        return NULL;
-    }
-
-    char request[512];
-    snprintf(request, sizeof(request), "GET %s HTTP/1.1\r\nHost: %s:%d\r\nConnection: close\r\n\r\n", path, host, port);
-    
-    if (send(sockfd, request, strlen(request), 0) < 0) {
-        printf("send failed\n");
-        close(sockfd);
-        return NULL;
-    }
-
-    char buffer[4096] = {0};
-    int total_len = 0;
-    int len;
-    
-    while ((len = recv(sockfd, buffer + total_len, sizeof(buffer) - total_len - 1, 0)) > 0) {
-        total_len += len;
-        if (total_len >= sizeof(buffer) - 1) break;
-    }
-    
-    close(sockfd);
-
-    if (total_len == 0) return NULL;
-
-    // 查找HTTP响应体的起始位置（跳过headers）
-    char *body = strstr(buffer, "\r\n\r\n");
-    if (body) {
-        body += 4;
-        return strdup(body);
-    }
-    
-    return NULL;
-}
-
-// 自动 URL 编码（UTF-8 中文 100% 支持）
-void url_encode(char *dest, const char *src)
-{
-    while (*src)
-    {
-        unsigned char c = (unsigned char)*src;
-
-        // 字母数字直接保留
-        if ((c >= '0' && c <= '9') ||
-            (c >= 'a' && c <= 'z') ||
-            (c >= 'A' && c <= 'Z') ||
-            c == '_' || c == '-' || c == '.')
-        {
-            *dest++ = c;
-        }
-        // 中文 / 特殊字符 → 编码成 %XX
-        else
-        {
-            sprintf(dest, "%%%02X", c);
-            dest += 3;
-        }
-        src++;
-    }
-    *dest = 0;
-}
 
 char* search_song(const char *song_name, const char *artist)
 {
@@ -253,7 +172,7 @@ lyrics_t* get_lyrics(const char *songmid) {
     char path[256];
     snprintf(path, sizeof(path), "/lyric?songmid=%s", songmid);
     
-    char *response = http_get("192.168.60.16", 3300, path);
+    char *response = http_get_simple("192.168.60.16", 3300, path);
     if (!response) return NULL;
 
     cJSON *root = cJSON_Parse(response);
@@ -374,6 +293,28 @@ lyrics_t* get_lyrics(const char *songmid) {
     cJSON_Delete(root);
     free(response);
     return lyrics;
+}
+
+// 获取专辑封面图片（返回图片数据长度，失败返回-1）
+int get_album_pic(const char *albummid)
+{
+    if (!albummid || strlen(albummid) == 0) {
+        return -1;
+    }
+
+    // 通过代理服务器获取图片
+    char proxy_path[512];
+    snprintf(proxy_path, sizeof(proxy_path), "/proxy?url=https://y.gtimg.cn/music/photo_new/T002R300x300M000%s.jpg", albummid);
+    
+    char *response = http_get_simple("192.168.60.16", 3300, proxy_path);
+    if (!response) {
+        return -1;
+    }
+
+    int len = strlen(response);
+    free(response);
+    
+    return len;
 }
 
 // 根据播放时间获取当前歌词
@@ -657,6 +598,7 @@ void music_start(void)
         return;
     }
 
+    
     // 专辑封面图片
     lv_obj_t *album_art = lv_img_create(lv_scr_act());
     lv_img_set_src(album_art, current->music.img);
@@ -665,6 +607,7 @@ void music_start(void)
     lv_obj_set_style_transform_zoom(album_art, 768, 0);
     lv_obj_set_style_radius(album_art, 100, 0);
     lv_obj_set_style_clip_corner(album_art, 1, 0);
+    
 
     #if spin_album_art
     lv_obj_set_style_transform_pivot_x(album_art, 30, 0);
@@ -690,14 +633,29 @@ void music_start(void)
 
     // 从API获取歌词（非阻塞模式）
     printf("music_start: trying to get lyrics for %s\n", current->music.title);
-    char *songmid = search_song(current->music.title, current->music.artist);
-    printf("music_start: songmid = %s\n", songmid ? songmid : "NULL");
-    if (songmid) {
-        current_lyrics = get_lyrics(songmid);
+    
+    char *songmid_to_use = NULL;
+    
+    // 优先使用结构体中已有的 songmid
+    if (current->music.songmid[0] != '\0') {
+        songmid_to_use = current->music.songmid;
+        printf("music_start: using stored songmid = %s\n", songmid_to_use);
+    } else {
+        // 如果没有 songmid，再通过搜索获取
+        songmid_to_use = search_song(current->music.title, current->music.artist);
+        printf("music_start: searched songmid = %s\n", songmid_to_use ? songmid_to_use : "NULL");
+    }
+    
+    if (songmid_to_use) {
+        current_lyrics = get_lyrics(songmid_to_use);
         printf("music_start: lyrics count = %d\n", current_lyrics ? current_lyrics->count : 0);
-        free(songmid);
     } else {
         printf("music_start: failed to get songmid\n");
+    }
+    
+    // 只有动态分配的 songmid 需要释放
+    if (songmid_to_use != current->music.songmid) {
+        free(songmid_to_use);
     }
 
     // 歌词显示区域
@@ -854,8 +812,15 @@ search_results_t* search_song_batch(const char *song_name)
 
     while (result->count < 5)
     {
+        //// 顺序：albummid → interval → singer → songmid
+        char *albummid_str = strstr(ptr, "\"albummid\":\"");
+        if (!albummid_str) break;
+
+        char *interval_str = strstr(albummid_str, "\"interval\":");
+        if (!interval_str) break;
+
         // 1. 找 singer 块
-        char *singer_block = strstr(ptr, "\"singer\":[");
+        char *singer_block = strstr(interval_str, "\"singer\":[");
         if (!singer_block) break;
 
         // 2. 找 songmid
@@ -867,6 +832,19 @@ search_results_t* search_song_batch(const char *song_name)
         if (!songname_str) break;
 
         ptr = songname_str + 1;
+
+        // --------------------------
+        // 提取 albummid
+        // --------------------------
+        char albummid[128] = {0};
+        char *am_end = strchr(albummid_str + 12, '"');
+        if (am_end) strncpy(albummid, albummid_str + 12, am_end - (albummid_str + 12));
+
+        // --------------------------
+        // 提取 interval  +11 ✅
+        // --------------------------
+        int interval = 0;
+        sscanf(interval_str + 11, "%d", &interval);  // 这里改成 +11
 
         // 提取 songmid
         char songmid[50] = {0};
@@ -891,15 +869,16 @@ search_results_t* search_song_batch(const char *song_name)
         }
 
         // 保存到你的结构体
+        strncpy(result->items[result->count].albummid, albummid, sizeof(result->items[result->count].albummid)-1);
         strncpy(result->items[result->count].songmid, songmid, sizeof(result->items[result->count].songmid)-1);
         strncpy(result->items[result->count].songname, songname, sizeof(result->items[result->count].songname)-1);
         strncpy(result->items[result->count].artist, singer_name, sizeof(result->items[result->count].artist)-1);
         // interval 先填个默认值
-        result->items[result->count].interval = 180;
+        result->items[result->count].interval = interval;
 
-        printf("【找到第%d首】%s - %s | %s\n",
+        printf("【找到第%d首】%s - %s |songmid= %s |time: %d s|albummid= %s\n",
                result->count + 1,
-               songname, singer_name, songmid);
+               songname, singer_name, songmid, interval, albummid);
 
         result->count++;
     }
@@ -932,6 +911,8 @@ static void search_item_cb(lv_event_t *e) {
     strncpy(new_music.title, result->songname, sizeof(new_music.title) - 1);
     strncpy(new_music.artist, result->artist, sizeof(new_music.artist) - 1);
     strncpy(new_music.img, "S:/IOT/tao/picture/album2.jpg", sizeof(new_music.img) - 1);
+    strncpy(new_music.albummid, result->albummid, sizeof(new_music.albummid) - 1);
+    strncpy(new_music.songmid, result->songmid, sizeof(new_music.songmid) - 1);
     new_music.time = result->interval;
 
     // 添加到链表

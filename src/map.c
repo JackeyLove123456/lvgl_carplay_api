@@ -1,4 +1,5 @@
 #include "../include/map.h"
+#include "../include/net.h"
 
 
 // 前置声明
@@ -57,104 +58,7 @@ static void ta_event_cb(lv_event_t * e) {
 }
 
 // ------------------------------
-// 辅助函数：HTTP GET请求（纯Socket实现）
-// ------------------------------
-static int http_get(const char *url, char **response, int *content_len) {
-    char host[256] = {0};
-    char path[512] = {0};
-    int port = 80;
-    
-    // 解析URL
-    const char *p = url;
-    if (strncmp(p, "http://", 7) == 0) p += 7;
-    
-    const char *path_start = strchr(p, '/');
-    if (path_start) {
-        int host_len = path_start - p;
-        strncpy(host, p, host_len);
-        host[host_len] = '\0';
-        strcpy(path, path_start);
-    } else {
-        strcpy(host, p);
-        strcpy(path, "/");
-    }
-    
-    // 创建socket
-    int sockfd = socket(AF_INET, SOCK_STREAM, 0);
-    if (sockfd < 0) {
-        printf("socket create failed\n");
-        return -1;
-    }
-    
-    // 设置超时
-    struct timeval timeout = {HTTP_TIMEOUT, 0};
-    setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-    
-    // DNS解析
-    struct hostent *host_info = gethostbyname(host);
-    if (!host_info) {
-        printf("DNS resolve failed: %s\n", host);
-        close(sockfd);
-        return -1;
-    }
-    
-    // 连接服务器
-    struct sockaddr_in server_addr = {0};
-    server_addr.sin_family = AF_INET;
-    server_addr.sin_port = htons(port);
-    memcpy(&server_addr.sin_addr, host_info->h_addr, host_info->h_length);
-    
-    if (connect(sockfd, (struct sockaddr*)&server_addr, sizeof(server_addr)) < 0) {
-        printf("connect failed\n");
-        close(sockfd);
-        return -1;
-    }
-    
-    // 构建HTTP请求
-    char request[1024];
-    snprintf(request, sizeof(request),
-        "GET %s HTTP/1.1\r\n"
-        "Host: %s\r\n"
-        "User-Agent: Mozilla/5.0\r\n"
-        "Connection: close\r\n\r\n",
-        path, host);
-    
-    // 发送请求
-    send(sockfd, request, strlen(request), 0);
-    
-    // 接收响应
-    *response = (char*)malloc(1);
-    **response = '\0';
-    *content_len = 0;
-    
-    char buffer[4096];
-    int bytes_received;
-    while ((bytes_received = recv(sockfd, buffer, sizeof(buffer), 0)) > 0) {
-        *response = (char*)realloc(*response, *content_len + bytes_received + 1);
-        if (!*response) {
-            printf("memory allocation failed\n");
-            close(sockfd);
-            free(*response); // 新增：释放已分配的内存
-            return -1;
-        }
-        memcpy(*response + *content_len, buffer, bytes_received);
-        *content_len += bytes_received;
-        (*response)[*content_len] = '\0';
-    }
-    
-    close(sockfd);
-    
-    if (*content_len == 0) {
-        free(*response);
-        *response = NULL;
-        return -1;
-    }
-    
-    return 0;
-}
-
-// ------------------------------
-// 2. 高德静态地图API URL拼接（使用HTTP避免TLS复杂性）
+// 高德静态地图API URL拼接（使用HTTP避免TLS复杂性）
 // ------------------------------
 void amap_build_static_map_url(char *url, size_t url_len, double lon, double lat) {
     snprintf(url, url_len,
@@ -484,7 +388,8 @@ void map_start(void) {
     lv_obj_set_pos(map_img, 0, 0);
     
     // 初始加载默认位置的地图
-    map_refresh(DEFAULT_LON, DEFAULT_LAT);
+    map_refresh(g_device_location.lon, g_device_location.lat);
+    printf("当前经纬度为：经度：%lf，维度： %lf\n",g_device_location.lon, g_device_location.lat);
     printf("Loading Amap\n");
 
     // -------------- 返回按钮 --------------

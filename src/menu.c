@@ -1,4 +1,6 @@
 ﻿#include "../include/menu.h"
+#include "../include/weather.h"
+
 
 menu_ui_t menu_ui;
 
@@ -96,6 +98,11 @@ void phone_btn_cb(lv_event_t *e) {
     phone_start();
 }
 
+void weather_btn_cb(lv_event_t *e) {
+    printf("weather btn clicked\n");
+    //menu_deinit();
+    //weather_start();
+}
 
 //应用列表点击回调函数
 static void app_list_cb(lv_event_t *e) {
@@ -265,6 +272,13 @@ static void create_car(void) {
 
 // 创建温度和天气信息
 static void create_weather_info(void) {
+    // 获取天气数据
+    get_weather(g_device_location.adcode);
+
+    // 获取天气数据
+    weather_data_t weather_data = {0};
+    get_weather_data(&weather_data);
+
     // 天气背景
     menu_ui.weather_bg = lv_btn_create(menu_ui.screen);
     lv_obj_set_size(menu_ui.weather_bg, 200, 200);
@@ -277,9 +291,19 @@ static void create_weather_info(void) {
     lv_obj_set_style_border_color(menu_ui.weather_bg, lv_color_hex(0xFFFFFF), 0); 
 
     // 温度值
+    char temp_text[32];
+    if (weather_data.is_valid && strlen(weather_data.temperature) > 0) 
+    {
+        snprintf(temp_text, sizeof(temp_text), "%s°C", weather_data.temperature);
+    }
+    else 
+    {
+        snprintf(temp_text, sizeof(temp_text), "--°C");
+    }
     menu_ui.temp_label = lv_label_create(menu_ui.weather_bg);
-    lv_label_set_text(menu_ui.temp_label, "7°C");
-    lv_obj_align(menu_ui.temp_label, LV_ALIGN_CENTER, 0, -30);
+    lv_label_set_text(menu_ui.temp_label, temp_text);
+    //lv_obj_align(menu_ui.temp_label, LV_ALIGN_CENTER, 0, -30);
+    lv_obj_align(menu_ui.temp_label, LV_ALIGN_TOP_MID, 0, 15);
     lv_obj_set_style_text_font(menu_ui.temp_label, &lv_font_montserrat_48, 0);
     lv_obj_set_style_text_color(menu_ui.temp_label, lv_color_hex(0xFFFFFF), 0);
     
@@ -287,15 +311,36 @@ static void create_weather_info(void) {
     lv_obj_t *weather_icon = lv_img_create(menu_ui.weather_bg);
     lv_img_set_src(weather_icon, "S:/IOT/tao/picture/weather.png");
     lv_obj_set_size(weather_icon, 40, 40);
-    lv_obj_align(weather_icon, LV_ALIGN_CENTER, -60, 30);
+    //lv_obj_align(weather_icon, LV_ALIGN_CENTER, -60, 30);
+    lv_obj_align(weather_icon, LV_ALIGN_TOP_MID, -50, 70);
     lv_obj_set_style_radius(weather_icon, 20, 0);
     lv_obj_set_style_clip_corner(weather_icon, 1, 0);
     
     // 天气描述
+    // 天气描述 - 显示天气和城市
+    char weather_text[64];
+    if (weather_data.is_valid) 
+    {
+        snprintf(weather_text, sizeof(weather_text), "%s，%s\n%s风:%s级\n湿度:%s%%\n", 
+                 (weather_data.weather[0] ? weather_data.weather : "天气"), 
+                 (weather_data.city[0] ? weather_data.city : "城市"),
+                 (weather_data.wind_direction[0] ? weather_data.wind_direction : "无"),
+                 (weather_data.wind_power[0] ? weather_data.wind_power : "--"),
+                 (weather_data.humidity[0] ? weather_data.humidity : "--"));
+    } 
+    else
+    {
+        snprintf(weather_text, sizeof(weather_text), "天气，城市\n无风--级\n湿度 --%%\n");
+    }
     menu_ui.weather_label = lv_label_create(menu_ui.weather_bg);
-    lv_label_set_text(menu_ui.weather_label, "Partly Cloudy\nGuangzhou,China");
-    lv_obj_align(menu_ui.weather_label, LV_ALIGN_CENTER, 30, 30);
+    lv_label_set_text(menu_ui.weather_label, weather_text);
+    //lv_obj_align(menu_ui.weather_label, LV_ALIGN_CENTER, 30, 30);
+    lv_obj_align(menu_ui.weather_label, LV_ALIGN_TOP_MID, 35, 70);
     lv_obj_set_style_text_color(menu_ui.weather_label, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_text_font(menu_ui.weather_label, &chinese, 0);
+
+     // 添加点击事件
+    lv_obj_add_event_cb(menu_ui.weather_bg, weather_btn_cb, LV_EVENT_CLICKED, NULL);
 }
 
 // 播放/暂停按钮点击回调函数
@@ -384,13 +429,16 @@ static void create_music_player(void) {
     lv_obj_set_style_border_width(music_bg, 2, 0);    // 边框宽度为 2
     lv_obj_set_style_border_color(music_bg, lv_color_hex(0xFFFFFF), 0); 
 
-
     // 添加点击事件（和音乐播放按钮点击事件相同）
     lv_obj_add_event_cb(music_bg, music_play_btn_cb, LV_EVENT_CLICKED, NULL);
     
     // 专辑封面
     menu_ui.music_album_art = lv_img_create(music_bg);
-    lv_img_set_src(menu_ui.music_album_art, menu_ui.current_music->music.img);
+    if (menu_ui.current_music != NULL) {
+        lv_img_set_src(menu_ui.music_album_art, menu_ui.current_music->music.img);
+    } else {
+        lv_img_set_src(menu_ui.music_album_art, "S:/IOT/tao/picture/album2.jpg");
+    }
     lv_obj_set_size(menu_ui.music_album_art, 60, 60);
     lv_obj_set_pos(menu_ui.music_album_art, 10, 10);
     lv_obj_set_style_radius(menu_ui.music_album_art, 5, 0);
@@ -407,14 +455,22 @@ static void create_music_player(void) {
     
     // 音乐标题
     menu_ui.music_title_label = lv_label_create(music_bg);
-    lv_label_set_text(menu_ui.music_title_label, menu_ui.current_music->music.title);
+    if (menu_ui.current_music != NULL) {
+        lv_label_set_text(menu_ui.music_title_label, menu_ui.current_music->music.title);
+    } else {
+        lv_label_set_text(menu_ui.music_title_label, "暂无音乐");
+    }
     lv_obj_set_style_text_font(menu_ui.music_title_label, &chinese_ziku, 0);
     lv_obj_set_pos(menu_ui.music_title_label, 80, 15);
     lv_obj_set_style_text_color(menu_ui.music_title_label, lv_color_hex(0xFFFFFF), 0);
     
     // 音乐艺术家
     menu_ui.music_artist_label = lv_label_create(music_bg);
-    lv_label_set_text(menu_ui.music_artist_label, menu_ui.current_music->music.artist);
+    if (menu_ui.current_music != NULL) {
+        lv_label_set_text(menu_ui.music_artist_label, menu_ui.current_music->music.artist);
+    } else {
+        lv_label_set_text(menu_ui.music_artist_label, "-");
+    }
     lv_obj_set_style_text_font(menu_ui.music_artist_label, &chinese_ziku, 0);
     lv_obj_set_pos(menu_ui.music_artist_label, 80, 35);
     lv_obj_set_style_text_color(menu_ui.music_artist_label, lv_color_hex(0xAAAAAA), 0);
@@ -507,7 +563,11 @@ void menu_init(void) {
     } else {
         // 第一次进入，使用默认值
         menu_ui.is_playing = false;
-        menu_ui.current_music = music_list_head->next_node;
+        if (music_list_head != NULL) {
+            menu_ui.current_music = music_list_head->next_node;
+        } else {
+            menu_ui.current_music = NULL;
+        }
         menu_ui.current_time = 0;
     }
 

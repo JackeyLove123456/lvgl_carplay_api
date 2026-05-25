@@ -26,6 +26,7 @@ typedef struct {
     char songmid[50];
     char songname[100];
     char artist[100];
+    char albummid[50];
     int interval;
 } search_result_t;
 

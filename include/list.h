@@ -10,6 +10,8 @@ typedef struct {
     char title[50];
     char img[50];
     char artist[50];
+    char albummid[50];
+    char songmid[50];
     int time;
 } music_item_t;
 
