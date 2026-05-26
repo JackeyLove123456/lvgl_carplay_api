@@ -20,9 +20,7 @@
 // 地图默认尺寸（和你屏幕匹配，比如800x480）
 #define MAP_WIDTH  800
 #define MAP_HEIGHT 480
-// 默认经纬度（使用 logo.c 中获取的设备位置）
-#define DEFAULT_LON g_device_location.lon
-#define DEFAULT_LAT g_device_location.lat
+
 // HTTP超时时间
 #define HTTP_TIMEOUT 10
 

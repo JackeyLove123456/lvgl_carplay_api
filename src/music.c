@@ -6,7 +6,48 @@
 #include <unistd.h>
 #include <string.h>
 #include <stdio.h>
+#include <signal.h>
 
+// Ubuntu 服务端配置
+#define UBUNTU_IP "192.168.60.172"
+#define UBUNTU_PORT 8888
+
+// TCP 发送命令给 Ubuntu
+static int send_command_to_ubuntu(const char *cmd) {
+    int sockfd = socket(AF_INET, SOCK_STREAM, 0);
+    if (sockfd < 0) {
+        printf("[TCP] 创建 socket 失败\n");
+        return -1;
+    }
+    
+    struct sockaddr_in server_addr;
+    memset(&server_addr, 0, sizeof(server_addr));
+    server_addr.sin_family = AF_INET;
+    server_addr.sin_port = htons(UBUNTU_PORT);
+    inet_pton(AF_INET, UBUNTU_IP, &server_addr.sin_addr);
+    
+    // 设置超时
+    struct timeval timeout = {3, 0};  // 3秒超时
+    setsockopt(sockfd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+    
+    if (connect(sockfd, (struct sockaddr*)&server_addr, sizeof(server_addr)) < 0) {
+        printf("[TCP] 连接 Ubuntu 失败 (%s:%d)\n", UBUNTU_IP, UBUNTU_PORT);
+        close(sockfd);
+        return -1;
+    }
+    
+    // 发送命令
+    int len = send(sockfd, cmd, strlen(cmd), 0);
+    if (len < 0) {
+        printf("[TCP] 发送命令失败\n");
+        close(sockfd);
+        return -1;
+    }
+    
+    printf("[TCP] 发送命令成功: %s\n", cmd);
+    close(sockfd);
+    return 0;
+}
 
 // 音乐播放进度条
 static lv_obj_t *progress_bar = NULL;
@@ -14,6 +55,7 @@ static lv_obj_t *current_time_label = NULL;
 static lv_obj_t *total_time_label = NULL;
 static lv_obj_t *lyric_label = NULL;  // 当前歌词显示标签
 static lv_timer_t *music_timer = NULL;
+static int mplayer_pid = -1;  // mplayer 进程 ID
 
 // 当前歌词数据
 static lyrics_t *current_lyrics = NULL;
@@ -340,6 +382,227 @@ void free_lyrics(lyrics_t *lyrics) {
     }
 }
 
+// 添加播放音乐的函数
+char* get_song_url(const char *songmid) {
+#if USE_MPLAYER
+    if (!songmid || strlen(songmid) == 0) {
+        printf("[音乐] songmid 为空\n");
+        return NULL;
+    }
+    
+    // 构建请求路径
+    char path[256];
+    snprintf(path, sizeof(path), "/song/urls?id=%s", songmid);
+    
+    // 调用 QQMusicAPI 获取播放链接
+    printf("[音乐] 请求播放链接: http://192.168.60.16:3300%s\n", path);
+    char *response = http_get_simple("192.168.60.16", 3300, path);
+    if (!response) {
+        printf("[音乐] 获取播放链接失败\n");
+        return NULL;
+    }
+    
+    // 打印完整响应用于调试
+    printf("[音乐] API 响应: %s\n", response);
+    
+    // 解析 JSON 响应
+    cJSON *root = cJSON_Parse(response);
+    if (!root) {
+        printf("[音乐] JSON 解析失败\n");
+        free(response);
+        return NULL;
+    }
+    
+    // 检查 result 状态（支持 result=100 和 result=200 两种成功状态）
+    cJSON *result = cJSON_GetObjectItem(root, "result");
+    if (!result || (result->valueint != 100 && result->valueint != 200)) {
+        printf("[音乐] 请求失败，result=%d\n", result ? result->valueint : -1);
+        cJSON_Delete(root);
+        free(response);
+        return NULL;
+    }
+    
+    // 尝试获取 data 对象（处理多种可能的字段名）
+    cJSON *data = cJSON_GetObjectItem(root, "data");
+    if (!data) {
+        data = cJSON_GetObjectItem(root, "urls");  // 尝试另一个常见字段名
+    }
+    if (!data) {
+        data = cJSON_GetObjectItem(root, "url");   // 尝试单个 url 字段
+    }
+    
+    if (!data) {
+        printf("[音乐] 未找到 data/urls/url 字段\n");
+        // 打印所有可用字段用于调试
+        printf("[音乐] JSON 根对象包含以下字段:\n");
+        cJSON *item = root->child;
+        while (item) {
+            printf("[音乐]   - %s (类型: %d)\n", item->string, item->type);
+            item = item->next;
+        }
+        cJSON_Delete(root);
+        free(response);
+        return NULL;
+    }
+    
+    printf("[音乐] 找到数据字段，类型: %d\n", data->type);
+    
+    // 获取播放链接（处理多种可能的格式）
+    char *play_url = NULL;
+    
+    if (cJSON_IsObject(data)) {
+        // data 是对象，遍历获取第一个播放链接（songmid -> url 映射）
+        cJSON *first_item = data->child;
+        if (first_item && first_item->valuestring) {
+            play_url = malloc(strlen(first_item->valuestring) + 1);
+            if (play_url) {
+                strcpy(play_url, first_item->valuestring);
+                printf("[音乐] 获取播放链接成功: %s\n", play_url);
+            }
+        } else if (first_item && first_item->child) {
+            // 可能是嵌套对象，尝试获取嵌套的 url 字段
+            cJSON *url_item = cJSON_GetObjectItem(first_item, "url");
+            if (url_item && url_item->valuestring) {
+                play_url = malloc(strlen(url_item->valuestring) + 1);
+                if (play_url) {
+                    strcpy(play_url, url_item->valuestring);
+                    printf("[音乐] 获取播放链接成功: %s\n", play_url);
+                }
+            } else {
+                printf("[音乐] data 对象为空或没有播放链接\n");
+            }
+        } else {
+            printf("[音乐] data 对象为空或没有播放链接\n");
+        }
+    } else if (cJSON_IsArray(data)) {
+        // data 是数组，获取第一个元素的 url 字段
+        cJSON *first_item = data->child;
+        if (first_item) {
+            cJSON *url_item = cJSON_GetObjectItem(first_item, "url");
+            if (url_item && url_item->valuestring) {
+                play_url = malloc(strlen(url_item->valuestring) + 1);
+                if (play_url) {
+                    strcpy(play_url, url_item->valuestring);
+                    printf("[音乐] 获取播放链接成功: %s\n", play_url);
+                }
+            } else {
+                printf("[音乐] 数组元素中未找到 url 字段\n");
+            }
+        }
+    } else if (cJSON_IsString(data)) {
+        // data 是字符串，直接使用
+        play_url = malloc(strlen(data->valuestring) + 1);
+        if (play_url) {
+            strcpy(play_url, data->valuestring);
+            printf("[音乐] 获取播放链接成功: %s\n", play_url);
+        }
+    } else {
+        printf("[音乐] data 类型不支持: %d\n", data->type);
+    }
+    
+    cJSON_Delete(root);
+    free(response);
+    
+    return play_url;
+#else
+    return NULL;
+#endif
+}
+
+// ==============================
+// 播放音乐（通过 TCP 发送给 Ubuntu）
+// ==============================
+void play_music(const char *songmid) {
+#if USE_MPLAYER
+    printf("[音乐] play_music 函数被调用，songmid=%s\n", songmid ? songmid : "NULL");
+    
+    if (!songmid || strlen(songmid) == 0) {
+        printf("[音乐] songmid 为空\n");
+        return;
+    }
+
+    // 先停止当前播放的音乐
+    printf("[音乐] 停止当前播放...\n");
+    send_command_to_ubuntu("STOP");
+    mplayer_pid = -1;
+    
+    // 短暂等待确保旧进程完全停止（100毫秒）
+    usleep(100000);
+
+    // 获取播放链接
+    printf("[音乐] 开始获取播放链接...\n");
+    char *play_url = get_song_url(songmid);
+    if (!play_url) {
+        printf("[音乐] 播放链接获取失败\n");
+        return;
+    }
+    printf("[音乐] 播放链接获取成功: %s\n", play_url);
+
+    // 通过 TCP 发送播放命令给 Ubuntu
+    // 命令格式: PLAY:url
+    char cmd[2048];
+    snprintf(cmd, sizeof(cmd), "PLAY:%s", play_url);
+    
+    if (send_command_to_ubuntu(cmd) == 0) {
+        printf("[音乐] 已发送播放命令给 Ubuntu\n");
+        mplayer_pid = 1;  // 标记为正在播放
+    } else {
+        printf("[音乐] 发送播放命令失败\n");
+    }
+
+    free(play_url);
+#endif
+}
+
+// ==========================
+// 2. 暂停音乐
+// ==========================
+void pause_music() {
+#if USE_MPLAYER
+    if (mplayer_pid <= 0) return;
+    send_command_to_ubuntu("PAUSE");
+    printf("[音乐] 已发送暂停命令\n");
+#endif
+}
+
+// ==========================
+// 3. 继续播放
+// ==========================
+void resume_music() {
+#if USE_MPLAYER
+    if (mplayer_pid <= 0) return;
+    send_command_to_ubuntu("RESUME");
+    printf("[音乐] 已发送继续播放命令\n");
+#endif
+}
+
+// ==========================
+// 4. 停止音乐
+// ==========================
+void stop_music() {
+#if USE_MPLAYER
+    if (mplayer_pid <= 0) return;
+    send_command_to_ubuntu("STOP");
+    mplayer_pid = -1;
+    printf("[音乐] 已发送停止命令\n");
+#endif
+}
+
+// ==========================
+// 5. 快进/跳转到 XX 秒
+// ==========================
+void seek_music(int second) {
+#if USE_MPLAYER
+    if (mplayer_pid <= 0) return;
+
+    // 发送快进命令给 Ubuntu
+    char cmd[64];
+    snprintf(cmd, sizeof(cmd), "SEEK:%d", second);
+    send_command_to_ubuntu(cmd);
+    printf("[音乐] 已发送快进命令: %d 秒\n", second);
+#endif
+}
+
 // 定时器回调：更新播放进度和歌词
 static void music_timer_cb(lv_timer_t *timer) {
     if (menu_ui.is_playing && progress_bar && menu_ui.current_music) {
@@ -403,13 +666,23 @@ static void rotate_timer_cb(lv_timer_t *timer) {
 }
 #endif
 
-// 滑动条值变化回调函数
+// 滑动条值变化回调函数（支持拖动快进）
 static void progress_bar_drag_cb(lv_event_t *e) {
     lv_obj_t *slider = lv_event_get_target(e);
     lv_event_code_t code = lv_event_get_code(e);
     
     if (code == LV_EVENT_VALUE_CHANGED) {
-        menu_ui.current_time = lv_slider_get_value(slider);
+        //menu_ui.current_time = lv_slider_get_value(slider);
+        int new_time = lv_slider_get_value(slider);
+        
+        // 如果正在播放，同步跳转到新位置
+        if (menu_ui.is_playing && new_time != menu_ui.current_time) {
+#if USE_MPLAYER
+            seek_music(new_time);
+#endif
+        }
+        
+        menu_ui.current_time = new_time;
         
         if (current_time_label) {
             char time_str[10];
@@ -433,6 +706,9 @@ static void music_play_pause_cb(lv_event_t *e) {
     if (menu_ui.is_playing) {
         menu_ui.is_playing = false;
         lv_img_set_src(icon, "S:/IOT/tao/picture/play.png");
+#if USE_MPLAYER
+        pause_music();
+#endif
         
         if (music_timer) {
             lv_timer_del(music_timer);
@@ -448,6 +724,17 @@ static void music_play_pause_cb(lv_event_t *e) {
         menu_ui.is_playing = true;
         lv_img_set_src(icon, "S:/IOT/tao/picture/pause.png");
         
+#if USE_MPLAYER
+        // 如果是首次播放（mplayer 未启动），调用 play_music
+        if (mplayer_pid <= 0 && menu_ui.current_music) {
+            printf("[音乐] 首次播放，调用 play_music\n");
+            play_music(menu_ui.current_music->music.songmid);
+        } else {
+            // 如果是暂停后恢复，调用 resume_music
+            resume_music();
+        }
+#endif
+        
         if (!music_timer) {
             music_timer = lv_timer_create(music_timer_cb, 1000, NULL);
         }
@@ -461,6 +748,12 @@ static void music_play_pause_cb(lv_event_t *e) {
 
 // 上一首按钮回调
 static void music_prev_cb(lv_event_t *e) {
+    // 保存当前播放状态
+    bool was_playing = menu_ui.is_playing;
+    
+#if USE_MPLAYER
+    send_command_to_ubuntu("STOP");
+#endif
     if (menu_ui.current_music && menu_ui.current_music->prev_node) {     
         // ==============================================
         // 清空旧歌词
@@ -481,11 +774,38 @@ static void music_prev_cb(lv_event_t *e) {
         lv_label_set_text(current_time_label, "00:00");
         
         music_start();
+        
+        // 根据之前的状态决定是否播放
+        if (menu_ui.current_music && menu_ui.current_music->music.songmid[0] != '\0') {
+            if (was_playing) {
+#if USE_MPLAYER
+                play_music(menu_ui.current_music->music.songmid);
+#endif
+                menu_ui.is_playing = true;
+            } else {
+                // 保持暂停状态，不调用 play_music
+                menu_ui.is_playing = false;
+                mplayer_pid = -1;  // 重置 mplayer_pid，确保点击播放时会调用 play_music
+                // 更新播放按钮图标为播放状态
+                if (menu_ui.music_play_btn) {
+                    lv_obj_t *icon = lv_obj_get_child(menu_ui.music_play_btn, 0);
+                    if (icon) {
+                        lv_img_set_src(icon, "S:/IOT/tao/picture/play.png");
+                    }
+                }
+            }
+        }
     }
 }
 
 // 下一首按钮回调
 static void music_next_cb(lv_event_t *e) {
+    // 保存当前播放状态
+    bool was_playing = menu_ui.is_playing;
+    
+#if USE_MPLAYER
+    send_command_to_ubuntu("STOP");
+#endif
     if (menu_ui.current_music && menu_ui.current_music->next_node) {
         // ==============================================
         // 清空旧歌词
@@ -506,6 +826,27 @@ static void music_next_cb(lv_event_t *e) {
         lv_label_set_text(current_time_label, "00:00");
         
         music_start();
+        
+        // 根据之前的状态决定是否播放
+        if (menu_ui.current_music && menu_ui.current_music->music.songmid[0] != '\0') {
+            if (was_playing) {
+#if USE_MPLAYER
+                play_music(menu_ui.current_music->music.songmid);
+#endif
+                menu_ui.is_playing = true;
+            } else {
+                // 保持暂停状态，不调用 play_music
+                menu_ui.is_playing = false;
+                mplayer_pid = -1;  // 重置 mplayer_pid，确保点击播放时会调用 play_music
+                // 更新播放按钮图标为播放状态
+                if (menu_ui.music_play_btn) {
+                    lv_obj_t *icon = lv_obj_get_child(menu_ui.music_play_btn, 0);
+                    if (icon) {
+                        lv_img_set_src(icon, "S:/IOT/tao/picture/play.png");
+                    }
+                }
+            }
+        }
     }
 }
 

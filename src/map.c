@@ -1,10 +1,11 @@
 #include "../include/map.h"
 #include "../include/net.h"
-
+#include "../lv_chinese_ime-master/lv_chinese_ime.h"  // 添加拼音键盘头文件
 
 // 前置声明
 void map_refresh(double lon, double lat);
 int amap_geocode(const char *address, double *lon, double *lat);
+int amap_geocode_ext(const char *address, double *lon, double *lat, char *adcode);
 
 // 全局地图对象（方便后续刷新）
 lv_obj_t *map_img = NULL;
@@ -44,7 +45,8 @@ static void ta_event_cb(lv_event_t * e) {
         const char *search_text = lv_textarea_get_text(ta);
         if (search_text && strlen(search_text) > 0) {
             double lon, lat;
-            if (amap_geocode(search_text, &lon, &lat) == 0) {
+            char adcode[100] = {0};
+            if (amap_geocode_ext(search_text, &lon, &lat, adcode) == 0) {
                 map_refresh(lon, lat);
             } else {
                 printf("Search failed for: %s\n", search_text);
@@ -258,7 +260,19 @@ static void search_event_handler(lv_event_t *e) {
             double lon, lat;
             
             // 尝试地理编码
-            if (amap_geocode(search_text, &lon, &lat) == 0) {
+            char adcode[100] = {0};
+            if (amap_geocode_ext(search_text, &lon, &lat, adcode) == 0) {
+                
+                // 更新设备位置信息
+                g_device_location.lon = lon;
+                g_device_location.lat = lat;
+                if (strlen(adcode) > 0) {
+                    strncpy(g_device_location.adcode, adcode, sizeof(g_device_location.adcode) - 1);
+                }
+                
+                printf("[地图] 搜索成功，更新设备位置：经度%.6f, 纬度%.6f, 区域编码%s\n", 
+                       g_device_location.lon, g_device_location.lat, g_device_location.adcode);
+                
                 // 刷新地图显示
                 map_refresh(lon, lat);
             } else {
@@ -370,6 +384,94 @@ int amap_geocode(const char *address, double *lon, double *lat) {
     }
     
     printf("Geocode success: %s -> lon=%.6f, lat=%.6f\n", address, *lon, *lat);
+    
+    cJSON_Delete(root);
+    free(response);
+    return 0;
+}
+
+int amap_geocode_ext(const char *address, double *lon, double *lat, char *adcode) {
+    char url[1024];
+    char *response = NULL;
+    int content_len = 0;
+    
+    // 构建地理编码API请求URL
+    snprintf(url, sizeof(url),
+        "http://restapi.amap.com/v3/geocode/geo?"
+        "key=%s&address=%s",
+        AMAP_WEB_KEY, address);
+    
+    printf("Geocode request: %s\n", url);
+    
+    // 发送HTTP请求
+    if (http_get(url, &response, &content_len) != 0) {
+        printf("Geocode HTTP request failed\n");
+        return -1;
+    }
+    
+    // 查找响应体开始位置
+    char *body_start = strstr(response, "\r\n\r\n");
+    if (!body_start) body_start = strstr(response, "\n\n");
+    if (!body_start) {
+        printf("Geocode response format error\n");
+        free(response);
+        return -1;
+    }
+    body_start += (body_start[1] == '\n') ? 2 : 4;
+    
+    // 解析JSON响应
+    cJSON *root = cJSON_Parse(body_start);
+    if (!root) {
+        printf("Failed to parse geocode JSON\n");
+        free(response);
+        return -1;
+    }
+    
+    // 检查状态码
+    cJSON *status = cJSON_GetObjectItem(root, "status");
+    if (!status || status->valuestring == NULL || strcmp(status->valuestring, "1") != 0) {
+        cJSON *info = cJSON_GetObjectItem(root, "info");
+        printf("Geocode API error: %s\n", info ? info->valuestring : "unknown");
+        cJSON_Delete(root);
+        free(response);
+        return -1;
+    }
+    
+    // 提取经纬度
+    cJSON *geocodes = cJSON_GetObjectItem(root, "geocodes");
+    if (!geocodes || !cJSON_IsArray(geocodes) || cJSON_GetArraySize(geocodes) == 0) {
+        printf("No geocode results\n");
+        cJSON_Delete(root);
+        free(response);
+        return -1;
+    }
+    
+    cJSON *first_result = cJSON_GetArrayItem(geocodes, 0);
+    // 获取区域编码
+    if (adcode) {
+        cJSON *adcode_item = cJSON_GetObjectItem(first_result, "adcode");
+        if (adcode_item && adcode_item->valuestring) {
+            strncpy(adcode, adcode_item->valuestring, 15);
+        }
+    }
+
+    cJSON *location = cJSON_GetObjectItem(first_result, "location");
+    if (!location || location->valuestring == NULL) {
+        printf("No location found in geocode result\n");
+        cJSON_Delete(root);
+        free(response);
+        return -1;
+    }
+    
+    // 解析经纬度
+    if (sscanf(location->valuestring, "%lf,%lf", lon, lat) != 2) {
+        printf("Failed to parse location: %s\n", location->valuestring);
+        cJSON_Delete(root);
+        free(response);
+        return -1;
+    }
+    
+    printf("Geocode success: %s -> lon=%.6f, lat=%.6f, adcode=%s\n", address, *lon, *lat, adcode);
     
     cJSON_Delete(root);
     free(response);

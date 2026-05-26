@@ -9,6 +9,9 @@
 #include <stdlib.h>
 #include "../include/cJSON.h"
 
+// 使用 mplayer 播放音乐（1=启用，0=禁用）
+#define USE_MPLAYER 1
+
 // 歌词行数据结构
 typedef struct {
     int time;           // 时间戳（秒）

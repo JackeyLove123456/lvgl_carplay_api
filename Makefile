@@ -4,7 +4,7 @@
 CC = arm-linux-gcc
 LVGL_DIR_NAME ?= lvgl
 LVGL_DIR ?= ${shell pwd}
-CFLAGS ?= -O3 -g0   -I$(LVGL_DIR)/ -I./include -Wall  -std=gnu99
+CFLAGS ?= -O3 -g0   -I$(LVGL_DIR)/ -I./include -I./lv_chinese_ime-master -I./lv_chinese_ime-master/src -Wall  -std=gnu99
 LDFLAGS ?= -lm -lpthread
 BIN = bin/demo
 
@@ -12,7 +12,7 @@ BIN = bin/demo
 #Collect the files to compile
 MAINSRC = ./main/main.c 
 #新增测试源文件
-TESTSRC = $(wildcard ./src/*.c ) ##1. 添加新的源文件
+TESTSRC = $(wildcard ./src/*.c ./lv_chinese_ime-master/src/*.c) ##1. 添加新的源文件
 #TESTSRC = ./tao/mywin.c  ./tao/chinese_ziku.c  ./tao/lv_font_source_han_sans_bold_20.c
 
 include $(LVGL_DIR)/lvgl/lvgl.mk
