@@ -16,6 +16,8 @@
 #include <time.h>
 #include <sys/time.h>
 
+#include "music.h"
+
 // 主界面结构体
 typedef struct {
     lv_obj_t *screen;               // 主屏幕

@@ -1,3 +1,10 @@
+/**
+ * @file map.c
+ * @brief 地图显示模块
+ * 
+ * 实现高德地图静态地图展示、地址搜索和地理编码功能，
+ * 支持通过地址查询经纬度并显示地图图片。
+ */
 #include "../include/map.h"
 #include "../include/net.h"
 #include "../lv_chinese_ime-master/lv_chinese_ime.h"  // 添加拼音键盘头文件
@@ -8,12 +15,16 @@ int amap_geocode(const char *address, double *lon, double *lat);
 int amap_geocode_ext(const char *address, double *lon, double *lat, char *adcode);
 
 // 全局地图对象（方便后续刷新）
-lv_obj_t *map_img = NULL;
-lv_obj_t *search_input = NULL;
-lv_obj_t *search_btn = NULL;
-lv_obj_t *kb = NULL;  // 键盘对象
+lv_obj_t *map_img = NULL;      // 地图图片对象
+lv_obj_t *search_input = NULL;  // 搜索输入框
+lv_obj_t *search_btn = NULL;    // 搜索按钮
+lv_obj_t *kb = NULL;            // 键盘对象
 
-// 清理函数，返回时调用
+/**
+ * @brief 清理地图模块资源
+ * 
+ * 重置全局对象指针，在返回主界面时调用。
+ */
 void map_cleanup(void) {
     map_img = NULL;
     search_input = NULL;
@@ -21,26 +32,31 @@ void map_cleanup(void) {
     kb = NULL;
 }
 
-// 键盘事件回调
+/**
+ * @brief 输入框事件回调函数
+ * 
+ * 处理输入框的焦点变化和确认事件，控制键盘显示/隐藏，
+ * 并在用户点击OK时执行地址搜索。
+ * 
+ * @param e 事件对象
+ */
 static void ta_event_cb(lv_event_t * e) {
     lv_event_code_t code = lv_event_get_code(e);
     lv_obj_t * ta = lv_event_get_target(e);
     
-    if(code == LV_EVENT_FOCUSED) {
+    if (code == LV_EVENT_FOCUSED) {
         // 输入框获得焦点，显示键盘
-        if(kb != NULL) {
+        if (kb != NULL) {
             lv_keyboard_set_textarea(kb, ta);
             lv_obj_clear_flag(kb, LV_OBJ_FLAG_HIDDEN);
         }
-    }
-    else if(code == LV_EVENT_DEFOCUSED) {
+    } else if (code == LV_EVENT_DEFOCUSED) {
         // 输入框失去焦点，隐藏键盘
-        if(kb != NULL) {
+        if (kb != NULL) {
             lv_keyboard_set_textarea(kb, NULL);
             lv_obj_add_flag(kb, LV_OBJ_FLAG_HIDDEN);
         }
-    }
-    else if(code == LV_EVENT_READY) {
+    } else if (code == LV_EVENT_READY) {
         // 用户点击键盘上的OK按钮，执行搜索
         const char *search_text = lv_textarea_get_text(ta);
         if (search_text && strlen(search_text) > 0) {
@@ -53,15 +69,23 @@ static void ta_event_cb(lv_event_t * e) {
             }
         }
         // 隐藏键盘
-        if(kb != NULL) {
+        if (kb != NULL) {
             lv_obj_add_flag(kb, LV_OBJ_FLAG_HIDDEN);
         }
     }
 }
 
-// ------------------------------
-// 高德静态地图API URL拼接（使用HTTP避免TLS复杂性）
-// ------------------------------
+/**
+ * @brief 构建高德静态地图API URL
+ * 
+ * 使用经纬度拼接高德地图静态地图API请求URL，
+ * 使用HTTP协议避免TLS复杂性。
+ * 
+ * @param url 输出参数，存储拼接后的URL
+ * @param url_len URL缓冲区大小
+ * @param lon 经度
+ * @param lat 纬度
+ */
 void amap_build_static_map_url(char *url, size_t url_len, double lon, double lat) {
     snprintf(url, url_len,
         "http://restapi.amap.com/v3/staticmap?"
@@ -71,11 +95,16 @@ void amap_build_static_map_url(char *url, size_t url_len, double lon, double lat
     printf("url: %s\n", url);
 }
 
-// ------------------------------
-// 辅助函数：检查是否是JSON错误响应
-// ------------------------------
+/**
+ * @brief 检查是否是JSON错误响应
+ * 
+ * 判断HTTP响应是否为API错误的JSON格式。
+ * 
+ * @param body HTTP响应体
+ * @return 1表示是错误响应，0表示正常
+ */
 static int is_json_error(const char *body) {
-    // 检查是否包含错误JSON
+    // 检查是否包含错误状态码
     if (strstr(body, "\"status\":\"0\"") != NULL ||
         strstr(body, "\"infocode\":\"200003\"") != NULL) {
         return 1;
@@ -83,9 +112,16 @@ static int is_json_error(const char *body) {
     return 0;
 }
 
-// ------------------------------
-// 3. HTTP请求地图图片并保存到文件（完整实现）
-// ------------------------------
+/**
+ * @brief 下载地图图片并保存到文件
+ * 
+ * 发送HTTP请求获取地图图片，处理响应头、分块编码，
+ * 验证PNG签名，最终保存到指定路径。
+ * 
+ * @param url 地图图片URL
+ * @param save_path 保存路径
+ * @return 成功返回0，失败返回-1
+ */
 int amap_download_map(const char *url, const char *save_path) {
     char *response = NULL;
     int content_len = 0;
@@ -98,7 +134,7 @@ int amap_download_map(const char *url, const char *save_path) {
         return -1;
     }
     
-    // 查找HTTP响应头结束位置（优先查找 \r\n\r\n，其次是 \n\n）
+    // 查找HTTP响应头结束位置
     char *body_start = strstr(response, "\r\n\r\n");
     int header_sep_len = 4;
     if (!body_start) {
@@ -122,11 +158,10 @@ int amap_download_map(const char *url, const char *save_path) {
     body_start += header_sep_len;
     int body_len = content_len - (body_start - response);
     
-    // 检查是否是分块传输编码
+    // 处理分块传输编码
     char *transfer_encoding = strstr(response, "Transfer-Encoding:");
     if (transfer_encoding && strstr(transfer_encoding, "chunked")) {
         printf("Warning: Response uses chunked transfer encoding, need to decode\n");
-        // 简单的分块解码实现
         char *decoded_body = (char*)malloc(content_len);
         char *dst = decoded_body;
         char *src = body_start;
@@ -162,23 +197,21 @@ int amap_download_map(const char *url, const char *save_path) {
         // 更新body指针和长度
         body_start = decoded_body;
         body_len = decoded_len;
-        // 保存原始response以便后续free
         free(response);
         response = decoded_body;
     }
     
-    // 调试：打印body前8字节（PNG签名应该是 89 50 4E 47 0D 0A 1A 0A）
+    // 调试：打印body前8字节（PNG签名验证）
     printf("Body first 8 bytes (hex): ");
     for (int i = 0; i < 8 && i < body_len; i++) {
         printf("%02X ", (unsigned char)body_start[i]);
     }
     printf("\n");
     
-    // 检查PNG签名
+    // 验证PNG签名
     unsigned char png_signature[] = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
     if (body_len >= 8 && memcmp(body_start, png_signature, 8) != 0) {
         printf("Error: Invalid PNG signature!\n");
-        // 打印实际的签名
         printf("Expected: 89 50 4E 47 0D 0A 1A 0A (PNG signature)\n");
         printf("Got: ");
         for (int i = 0; i < 8 && i < body_len; i++) {
@@ -196,7 +229,7 @@ int amap_download_map(const char *url, const char *save_path) {
         return -1;
     }
     
-    // 如果body长度太小，可能是错误响应
+    // 检查响应长度是否合理
     if (body_len < 50) {
         printf("Warning: body is too small (%d bytes). Content: ", body_len);
         for (int i = 0; i < body_len && i < 100; i++) {
@@ -207,16 +240,16 @@ int amap_download_map(const char *url, const char *save_path) {
         return -1;
     }
     
-    // 检查内容类型（PNG图片）
+    // 检查内容类型
     char *content_type = strstr(response, "Content-Type:");
     if (content_type) {
         content_type += 13; // 跳过 "Content-Type:"
         if (strstr(content_type, "image/png") == NULL &&
-                strstr(content_type, "image/jpeg") == NULL) {
-                printf("response is not an image, content: %s\n", body_start);
-                free(response);
-                return -1;
-            }
+            strstr(content_type, "image/jpeg") == NULL) {
+            printf("response is not an image, content: %s\n", body_start);
+            free(response);
+            return -1;
+        }
     }
     
     // 写入文件
@@ -230,9 +263,7 @@ int amap_download_map(const char *url, const char *save_path) {
     size_t written = fwrite(body_start, 1, body_len, fp);
     fclose(fp);
 
-    // ==============================================
-    // ✅【关键】自动给权限 777，LVGL 才能读取
-    // ==============================================
+    // 设置文件权限为777，确保LVGL可以读取
     chmod(save_path, 0777);
 
     free(response);
@@ -246,9 +277,14 @@ int amap_download_map(const char *url, const char *save_path) {
     return 0;
 }
 
-// ------------------------------
-// 搜索栏回调函数
-// ------------------------------
+/**
+ * @brief 搜索按钮点击回调函数
+ * 
+ * 获取搜索输入框内容，调用地理编码API获取经纬度，
+ * 更新设备位置并刷新地图显示。
+ * 
+ * @param e 事件对象
+ */
 static void search_event_handler(lv_event_t *e) {
     lv_event_code_t code = lv_event_get_code(e);
     
@@ -259,7 +295,7 @@ static void search_event_handler(lv_event_t *e) {
         if (search_text && strlen(search_text) > 0) {
             double lon, lat;
             
-            // 尝试地理编码
+            // 调用地理编码API
             char adcode[100] = {0};
             if (amap_geocode_ext(search_text, &lon, &lat, adcode) == 0) {
                 
@@ -282,14 +318,20 @@ static void search_event_handler(lv_event_t *e) {
     }
 }
 
-// ------------------------------
-// 4. 刷新LVGL地图显示
-// ------------------------------
+/**
+ * @brief 刷新地图显示
+ * 
+ * 根据经纬度下载地图图片并更新LVGL图片控件显示。
+ * 
+ * @param lon 经度
+ * @param lat 纬度
+ */
 void map_refresh(double lon, double lat) {
     char map_url[512];
     const char *map_save_path = "/IOT/tao/picture/amap_map.png";
     char map_path[512];
-    // 拼接高德地图API URL
+    
+    // 构建高德地图API URL
     amap_build_static_map_url(map_url, sizeof(map_url), lon, lat);
     printf("Request map URL: %s\n", map_url);
     
@@ -307,9 +349,16 @@ void map_refresh(double lon, double lat) {
     }
 }
 
-// ------------------------------
-// 辅助函数：地理编码API（地址转经纬度）
-// ------------------------------
+/**
+ * @brief 地理编码API（地址转经纬度）
+ * 
+ * 调用高德地理编码API，将地址转换为经纬度坐标。
+ * 
+ * @param address 地址字符串
+ * @param lon 输出参数，经度
+ * @param lat 输出参数，纬度
+ * @return 成功返回0，失败返回-1
+ */
 int amap_geocode(const char *address, double *lon, double *lat) {
     char url[1024];
     char *response = NULL;
@@ -357,7 +406,7 @@ int amap_geocode(const char *address, double *lon, double *lat) {
         return -1;
     }
     
-    // 提取经纬度
+    // 提取经纬度数组
     cJSON *geocodes = cJSON_GetObjectItem(root, "geocodes");
     if (!geocodes || !cJSON_IsArray(geocodes) || cJSON_GetArraySize(geocodes) == 0) {
         printf("No geocode results\n");
@@ -366,6 +415,7 @@ int amap_geocode(const char *address, double *lon, double *lat) {
         return -1;
     }
     
+    // 获取第一个结果
     cJSON *first_result = cJSON_GetArrayItem(geocodes, 0);
     cJSON *location = cJSON_GetObjectItem(first_result, "location");
     if (!location || location->valuestring == NULL) {
@@ -375,7 +425,7 @@ int amap_geocode(const char *address, double *lon, double *lat) {
         return -1;
     }
     
-    // 解析经纬度
+    // 解析经纬度字符串
     if (sscanf(location->valuestring, "%lf,%lf", lon, lat) != 2) {
         printf("Failed to parse location: %s\n", location->valuestring);
         cJSON_Delete(root);
@@ -390,6 +440,17 @@ int amap_geocode(const char *address, double *lon, double *lat) {
     return 0;
 }
 
+/**
+ * @brief 地理编码API（扩展版，包含区域编码）
+ * 
+ * 调用高德地理编码API，返回经纬度和区域编码(adcode)。
+ * 
+ * @param address 地址字符串
+ * @param lon 输出参数，经度
+ * @param lat 输出参数，纬度
+ * @param adcode 输出参数，区域编码
+ * @return 成功返回0，失败返回-1
+ */
 int amap_geocode_ext(const char *address, double *lon, double *lat, char *adcode) {
     char url[1024];
     char *response = NULL;
@@ -437,7 +498,7 @@ int amap_geocode_ext(const char *address, double *lon, double *lat, char *adcode
         return -1;
     }
     
-    // 提取经纬度
+    // 提取经纬度数组
     cJSON *geocodes = cJSON_GetObjectItem(root, "geocodes");
     if (!geocodes || !cJSON_IsArray(geocodes) || cJSON_GetArraySize(geocodes) == 0) {
         printf("No geocode results\n");
@@ -447,7 +508,8 @@ int amap_geocode_ext(const char *address, double *lon, double *lat, char *adcode
     }
     
     cJSON *first_result = cJSON_GetArrayItem(geocodes, 0);
-    // 获取区域编码
+    
+    // 获取区域编码（如果需要）
     if (adcode) {
         cJSON *adcode_item = cJSON_GetObjectItem(first_result, "adcode");
         if (adcode_item && adcode_item->valuestring) {
@@ -455,6 +517,7 @@ int amap_geocode_ext(const char *address, double *lon, double *lat, char *adcode
         }
     }
 
+    // 获取经纬度
     cJSON *location = cJSON_GetObjectItem(first_result, "location");
     if (!location || location->valuestring == NULL) {
         printf("No location found in geocode result\n");
@@ -463,7 +526,7 @@ int amap_geocode_ext(const char *address, double *lon, double *lat, char *adcode
         return -1;
     }
     
-    // 解析经纬度
+    // 解析经纬度字符串
     if (sscanf(location->valuestring, "%lf,%lf", lon, lat) != 2) {
         printf("Failed to parse location: %s\n", location->valuestring);
         cJSON_Delete(root);
@@ -478,20 +541,22 @@ int amap_geocode_ext(const char *address, double *lon, double *lat, char *adcode
     return 0;
 }
 
-// ------------------------------
-// 5. 你的原map_start函数改造
-// ------------------------------
+/**
+ * @brief 初始化地图界面
+ * 
+ * 创建地图显示界面，包含地图图片、返回按钮、搜索栏和虚拟键盘。
+ */
 void map_start(void) {
     // 清理旧的全局变量（以防返回后再次进入）
     map_cleanup();
     
-    // 先创建地图图片对象
+    // 创建地图图片对象
     map_img = lv_img_create(lv_scr_act());
     lv_obj_set_pos(map_img, 0, 0);
     
     // 初始加载默认位置的地图
     map_refresh(g_device_location.lon, g_device_location.lat);
-    printf("当前经纬度为：经度：%lf，维度： %lf\n",g_device_location.lon, g_device_location.lat);
+    printf("当前经纬度为：经度：%lf，纬度：%lf\n", g_device_location.lon, g_device_location.lat);
     printf("Loading Amap\n");
 
     // -------------- 返回按钮 --------------
@@ -501,7 +566,6 @@ void map_start(void) {
     lv_obj_set_style_border_width(back_btn, 0, 0);
     lv_obj_set_style_bg_color(back_btn, lv_color_hex(0x333333), 0);
     lv_obj_set_style_radius(back_btn, 5, 0);
-
     lv_obj_add_flag(back_btn, LV_OBJ_FLAG_FLOATING);
 
     lv_obj_t *back_label = lv_label_create(back_btn);
@@ -509,11 +573,10 @@ void map_start(void) {
     lv_obj_set_style_text_font(back_label, &chinese, 0);
     lv_obj_center(back_label);
     lv_obj_add_event_cb(back_btn, back_event_handler, LV_EVENT_CLICKED, NULL);
-
     lv_obj_move_foreground(back_btn);
     
     // -------------- 搜索栏 --------------
-    // 创建搜索输入框（使用全局变量）
+    // 创建搜索输入框
     search_input = lv_textarea_create(lv_scr_act());
     lv_obj_set_size(search_input, 300, 40);
     lv_obj_set_pos(search_input, 150, 20);
@@ -527,7 +590,7 @@ void map_start(void) {
     // 添加键盘事件监听
     lv_obj_add_event_cb(search_input, ta_event_cb, LV_EVENT_ALL, NULL);
     
-    // 创建搜索按钮（使用全局变量）
+    // 创建搜索按钮
     search_btn = lv_btn_create(lv_scr_act());
     lv_obj_set_size(search_btn, 60, 40);
     lv_obj_set_pos(search_btn, 460, 20);
@@ -547,7 +610,7 @@ void map_start(void) {
     lv_obj_move_foreground(search_input);
     lv_obj_move_foreground(search_btn);
     
-    // 创建键盘（初始隐藏）
+    // 创建虚拟键盘（初始隐藏）
     kb = lv_keyboard_create(lv_scr_act());
     lv_obj_set_size(kb, 800, 240);
     lv_obj_align(kb, LV_ALIGN_BOTTOM_MID, 0, 0);

@@ -1,3 +1,16 @@
+/**
+ * @file music.c
+ * @brief 音乐播放模块
+ * 
+ * 本模块实现车载系统的音乐播放功能，包括：
+ * - 通过TCP与Ubuntu服务端通信，控制音乐播放
+ * - 音乐搜索功能（基于QQ音乐API）
+ * - LRC格式歌词解析与显示
+ * - 专辑封面获取
+ * - 音乐播放控制（播放、暂停、停止、快进、切歌）
+ * - LVGL音乐播放界面创建与交互
+ */
+
 #include "../include/music.h"
 #include "../include/net.h"
 #include <sys/socket.h>
@@ -8,28 +21,39 @@
 #include <stdio.h>
 #include <signal.h>
 
-// Ubuntu 服务端配置
-#define UBUNTU_IP "192.168.60.172"
-#define UBUNTU_PORT 8888
+// Ubuntu 服务端配置（运行mplayer的服务端）
+#define UBUNTU_IP "192.168.60.172"  // Ubuntu服务端IP地址
+#define UBUNTU_PORT 8888             // Ubuntu服务端监听端口
 
-// TCP 发送命令给 Ubuntu
+/**
+ * @brief TCP发送命令给Ubuntu服务端
+ * 
+ * 建立TCP连接，向Ubuntu服务端发送音乐控制命令（如播放、暂停、下一首等）。
+ * 服务端运行mplayer进程处理音乐播放。
+ * 
+ * @param cmd 命令字符串（如 "PLAY:url"、"PAUSE"、"STOP"、"RESUME"、"SEEK:xx"）
+ * @return 成功返回0，失败返回-1
+ */
 static int send_command_to_ubuntu(const char *cmd) {
+    // 创建TCP socket
     int sockfd = socket(AF_INET, SOCK_STREAM, 0);
     if (sockfd < 0) {
         printf("[TCP] 创建 socket 失败\n");
         return -1;
     }
     
+    // 设置服务端地址结构
     struct sockaddr_in server_addr;
     memset(&server_addr, 0, sizeof(server_addr));
     server_addr.sin_family = AF_INET;
     server_addr.sin_port = htons(UBUNTU_PORT);
     inet_pton(AF_INET, UBUNTU_IP, &server_addr.sin_addr);
     
-    // 设置超时
-    struct timeval timeout = {3, 0};  // 3秒超时
+    // 设置发送超时（3秒）
+    struct timeval timeout = {3, 0};
     setsockopt(sockfd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
     
+    // 连接服务端
     if (connect(sockfd, (struct sockaddr*)&server_addr, sizeof(server_addr)) < 0) {
         printf("[TCP] 连接 Ubuntu 失败 (%s:%d)\n", UBUNTU_IP, UBUNTU_PORT);
         close(sockfd);
@@ -49,55 +73,72 @@ static int send_command_to_ubuntu(const char *cmd) {
     return 0;
 }
 
-// 音乐播放进度条
-static lv_obj_t *progress_bar = NULL;
-static lv_obj_t *current_time_label = NULL;
-static lv_obj_t *total_time_label = NULL;
-static lv_obj_t *lyric_label = NULL;  // 当前歌词显示标签
-static lv_timer_t *music_timer = NULL;
-static int mplayer_pid = -1;  // mplayer 进程 ID
+// ==================== 全局UI控件变量 ====================
+static lv_obj_t *progress_bar = NULL;      // 播放进度条
+static lv_obj_t *current_time_label = NULL; // 当前时间标签
+static lv_obj_t *total_time_label = NULL;   // 总时长标签
+static lv_obj_t *lyric_label = NULL;        // 当前歌词显示标签
+static lv_timer_t *music_timer = NULL;      // 音乐播放定时器（每秒更新进度）
+static int mplayer_pid = -1;                // mplayer进程ID（-1表示未运行）
+static lv_obj_t *kb = NULL;                 // 虚拟键盘对象
 
 // 当前歌词数据
 static lyrics_t *current_lyrics = NULL;
 
-// 旋转专辑封面相关全局变量
+// ==================== 旋转专辑封面相关变量 ====================
 #if spin_album_art
-static lv_obj_t *album_art_obj = NULL;
-static int album_rotate_angle = 0;
-static lv_timer_t *rotate_timer = NULL;
+static lv_obj_t *album_art_obj = NULL;     // 专辑封面对象
+static int album_rotate_angle = 0;         // 旋转角度
+static lv_timer_t *rotate_timer = NULL;    // 旋转定时器
 #endif
 
-// 搜索相关回调声明
+// 搜索相关回调函数声明
 static void music_search_ta_event_cb(lv_event_t *e);
 static void open_search_cb(lv_event_t *e);
 
+/**
+ * @brief 搜索歌曲（精准匹配）
+ * 
+ * 通过代理服务器搜索QQ音乐，根据歌名和歌手名进行精准匹配，返回songmid。
+ * songmid用于后续获取播放链接和歌词。
+ * 
+ * @param song_name 歌曲名称
+ * @param artist 歌手名称
+ * @return 成功返回songmid字符串（需要调用方free），失败返回NULL
+ */
 char* search_song(const char *song_name, const char *artist)
 {
     printf("\n【搜索】歌名=%s  歌手=%s\n", song_name, artist);
 
+    // URL编码歌名
     char encoded_name[256];
     url_encode(encoded_name, song_name);
 
+    // 创建TCP连接
     int sockfd = socket(AF_INET, SOCK_STREAM, 0);
     if (sockfd < 0) return NULL;
 
+    // 设置超时（2秒）
     struct timeval timeout;
     timeout.tv_sec = 2;
     timeout.tv_usec = 0;
     setsockopt(sockfd, SOL_SOCKET, SO_SNDTIMEO, (char *)&timeout, sizeof(timeout));
     setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, (char *)&timeout, sizeof(timeout));
 
+    // 设置代理服务器地址
     struct sockaddr_in server_addr;
     server_addr.sin_family = AF_INET;
     server_addr.sin_port = htons(3300);
     inet_pton(AF_INET, "192.168.60.16", &server_addr.sin_addr);
 
+    // 连接代理服务器
     if (connect(sockfd, (struct sockaddr *)&server_addr, sizeof(server_addr)) < 0) {
         close(sockfd);
         printf("search_song: connect failed\n");
         return NULL;
     }
 
+    // 构建HTTP GET请求
     char req[1024];
     snprintf(req, sizeof(req),
         "GET /search?key=%s HTTP/1.1\r\n"
@@ -105,18 +146,21 @@ char* search_song(const char *song_name, const char *artist)
         "Connection: close\r\n\r\n",
         encoded_name);
 
+    // 发送请求
     send(sockfd, req, strlen(req), 0);
 
+    // 接收响应
     char recv_buf[4096] = {0};
     int n;
     while ((n = recv(sockfd, recv_buf + strlen(recv_buf), sizeof(recv_buf)-strlen(recv_buf)-1, 0)) > 0);
     close(sockfd);
 
+    // 解析JSON响应，提取歌曲信息
     char *ptr = recv_buf;
 
     while (1)
     {
-        // 顺序：albummid → interval → singer → songmid
+        // 按顺序查找字段：albummid → interval → singer → songmid → songname
         char *albummid_str = strstr(ptr, "\"albummid\":\"");
         if (!albummid_str) break;
 
@@ -134,36 +178,26 @@ char* search_song(const char *song_name, const char *artist)
 
         ptr = songname_str + 1;
 
-        // --------------------------
         // 提取 albummid
-        // --------------------------
         char albummid[128] = {0};
         char *am_end = strchr(albummid_str + 12, '"');
         if (am_end) strncpy(albummid, albummid_str + 12, am_end - (albummid_str + 12));
 
-        // --------------------------
-        // 提取 interval  +11 ✅
-        // --------------------------
+        // 提取 interval（歌曲时长，单位：秒）
         int interval = 0;
-        sscanf(interval_str + 11, "%d", &interval);  // 这里改成 +11
+        sscanf(interval_str + 11, "%d", &interval);
 
-        // --------------------------
-        // 提取 songmid
-        // --------------------------
+        // 提取 songmid（歌曲唯一标识）
         char songmid[128] = {0};
         char *m_end = strchr(songmid_str + 11, '"');
         if (m_end) strncpy(songmid, songmid_str + 11, m_end - (songmid_str + 11));
 
-        // --------------------------
-        // 提取 songname
-        // --------------------------
+        // 提取 songname（歌曲名称）
         char songname[256] = {0};
         char *n_end = strchr(songname_str + 12, '"');
         if (n_end) strncpy(songname, songname_str + 12, n_end - (songname_str + 12));
 
-        // --------------------------
         // 提取歌手名
-        // --------------------------
         char singer_name[256] = {0};
         char *name_str = strstr(singer_block, "\"name\":\"");
         if (name_str)
@@ -175,9 +209,7 @@ char* search_song(const char *song_name, const char *artist)
         printf("【匹配】歌名：%s\n【匹配】歌手：%s\n【songmid】：%s\n【albummid】：%s\n【时长】：%d秒\n",
                songname, singer_name, songmid, albummid, interval);
 
-        // --------------------------
-        // 匹配成功，只返回 songmid
-        // --------------------------
+        // 精准匹配：歌名和歌手都包含搜索关键词
         if (strstr(songname, song_name) && strstr(singer_name, artist))
         {
             printf("✅ 精准匹配成功！\n");
@@ -191,17 +223,25 @@ char* search_song(const char *song_name, const char *artist)
     return NULL;
 }
 
-// 解析LRC格式歌词时间戳
+/**
+ * @brief 解析LRC格式歌词时间戳
+ * 
+ * 将LRC歌词中的时间戳（如 "[02:30.50]" 或 "[02:30]"）转换为秒数。
+ * 
+ * @param time_str 时间戳字符串（格式：[mm:ss.xx] 或 [mm:ss]）
+ * @return 转换后的秒数，失败返回-1
+ */
 static int parse_lrc_time(const char *time_str) {
-    // 格式: [mm:ss.xx] 或 [mm:ss]
     int min, sec;
     float fsec;
     
+    // 尝试解析格式: [mm:ss.xx]
     if (sscanf(time_str, "[%d:%f]", &min, &fsec) == 2) {
         sec = (int)fsec;
         return min * 60 + sec;
     }
     
+    // 尝试解析格式: [mm:ss]
     if (sscanf(time_str, "[%d:%d]", &min, &sec) == 2) {
         return min * 60 + sec;
     }
@@ -209,21 +249,32 @@ static int parse_lrc_time(const char *time_str) {
     return -1;
 }
 
-// 获取歌词（修复版：解决Bus error、内存溢出、解析失败）
+/**
+ * @brief 获取歌词（修复版）
+ * 
+ * 通过代理服务器获取QQ音乐歌词，解析LRC格式歌词数据。
+ * 修复了Bus error、内存溢出、解析失败等问题。
+ * 
+ * @param songmid 歌曲唯一标识
+ * @return 成功返回歌词结构体指针（需要调用方free），失败返回NULL
+ */
 lyrics_t* get_lyrics(const char *songmid) {
+    // 构建请求路径
     char path[256];
     snprintf(path, sizeof(path), "/lyric?songmid=%s", songmid);
     
+    // 发送HTTP请求获取歌词数据
     char *response = http_get_simple("192.168.60.16", 3300, path);
     if (!response) return NULL;
 
+    // 解析JSON响应
     cJSON *root = cJSON_Parse(response);
     if (!root) {
         free(response);
         return NULL;
     }
 
-    // 1. 正确获取 data 层
+    // 1. 获取 data 层
     cJSON *data = cJSON_GetObjectItem(root, "data");
     if (!data) {
         cJSON_Delete(root);
@@ -231,7 +282,7 @@ lyrics_t* get_lyrics(const char *songmid) {
         return NULL;
     }
 
-    // 2. 正确获取 lyric 歌词
+    // 2. 获取 lyric 字段
     cJSON *lrc = cJSON_GetObjectItem(data, "lyric");
     if (!lrc || !cJSON_IsString(lrc)) {
         cJSON_Delete(root);
@@ -256,7 +307,7 @@ lyrics_t* get_lyrics(const char *songmid) {
     lyrics->lines = NULL;
     lyrics->count = 0;
 
-    // 4. 安全统计歌词行数（防止死循环）
+    // 4. 安全统计歌词行数（最多1000行，防止死循环）
     const char *ptr = lrc_text;
     int temp_count = 0;
     while ((ptr = strchr(ptr, '[')) != NULL && temp_count < 1000) {
@@ -272,7 +323,7 @@ lyrics_t* get_lyrics(const char *songmid) {
     }
     lyrics->count = temp_count;
 
-    // 5. 分配行内存
+    // 5. 分配歌词行内存
     lyrics->lines = (lyric_line_t*)malloc(sizeof(lyric_line_t) * lyrics->count);
     if (!lyrics->lines) {
         free(lyrics);
@@ -282,17 +333,17 @@ lyrics_t* get_lyrics(const char *songmid) {
     }
     memset(lyrics->lines, 0, sizeof(lyric_line_t) * lyrics->count);
 
-    // 6. 安全解析每一行（修复所有越界、崩溃）
+    // 6. 安全解析每一行歌词
     ptr = lrc_text;
     int i = 0;
     while ((ptr = strchr(ptr, '[')) != NULL && i < lyrics->count) {
         const char *end_bracket = strchr(ptr, ']');
         if (!end_bracket) break;
 
-        // 安全解析时间
+        // 安全解析时间戳
         char time_buf[20] = {0};
         int time_len = end_bracket - ptr;
-        if (time_len < sizeof(time_buf)) {
+        if (time_len < (int)sizeof(time_buf)) {
             strncpy(time_buf, ptr, time_len);
         }
 
@@ -302,12 +353,12 @@ lyrics_t* get_lyrics(const char *songmid) {
             continue;
         }
 
-        // 安全复制歌词文本（绝对不会溢出！）
+        // 安全复制歌词文本（防止溢出）
         const char *text_start = end_bracket + 1;
         const char *text_end = strchr(text_start, '\n');
         int text_len = text_end ? (text_end - text_start) : strlen(text_start);
 
-        // 限制最大长度，防止溢出
+        // 限制最大长度，防止缓冲区溢出
         if (text_len >= (int)sizeof(lyrics->lines[i].text)) {
             text_len = sizeof(lyrics->lines[i].text) - 1;
         }
@@ -316,35 +367,42 @@ lyrics_t* get_lyrics(const char *songmid) {
         lyrics->lines[i].text[text_len] = '\0';
         lyrics->lines[i].time = time;
 
-        // 去掉 \r
+        // 去除末尾的 \r 字符
         int len = strlen(lyrics->lines[i].text);
         if (len > 0 && lyrics->lines[i].text[len-1] == '\r') {
             lyrics->lines[i].text[len-1] = '\0';
         }
 
-        // ====================== 调试日志已加入 ======================
         printf("解析第 %d 行，时间：%d，文本：%s\n", i, lyrics->lines[i].time, lyrics->lines[i].text);
 
         i++;
         ptr = end_bracket + 1;
     }
 
-    // 实际有效行数
+    // 更新实际有效行数
     lyrics->count = i;
 
+    // 清理资源
     cJSON_Delete(root);
     free(response);
     return lyrics;
 }
 
-// 获取专辑封面图片（返回图片数据长度，失败返回-1）
+/**
+ * @brief 获取专辑封面图片
+ * 
+ * 通过代理服务器获取QQ音乐专辑封面图片。
+ * 
+ * @param albummid 专辑唯一标识
+ * @return 成功返回图片数据长度，失败返回-1
+ */
 int get_album_pic(const char *albummid)
 {
     if (!albummid || strlen(albummid) == 0) {
         return -1;
     }
 
-    // 通过代理服务器获取图片
+    // 通过代理服务器获取图片（避免跨域问题）
     char proxy_path[512];
     snprintf(proxy_path, sizeof(proxy_path), "/proxy?url=https://y.gtimg.cn/music/photo_new/T002R300x300M000%s.jpg", albummid);
     
@@ -359,10 +417,19 @@ int get_album_pic(const char *albummid)
     return len;
 }
 
-// 根据播放时间获取当前歌词
+/**
+ * @brief 根据播放时间获取当前歌词
+ * 
+ * 在歌词列表中查找当前播放时间对应的歌词行。
+ * 
+ * @param lyrics 歌词结构体指针
+ * @param current_time 当前播放时间（秒）
+ * @return 当前歌词文本，无匹配返回空字符串
+ */
 const char* get_current_lyric(lyrics_t *lyrics, int current_time) {
     if (!lyrics || lyrics->count == 0) return "";
 
+    // 从后向前遍历，找到第一个时间戳小于等于当前时间的歌词
     for (int i = lyrics->count - 1; i >= 0; i--) {
         if (lyrics->lines[i].time <= current_time) {
             return lyrics->lines[i].text;
@@ -372,7 +439,13 @@ const char* get_current_lyric(lyrics_t *lyrics, int current_time) {
     return "";
 }
 
-// 释放歌词内存
+/**
+ * @brief 释放歌词内存
+ * 
+ * 释放歌词结构体及其包含的歌词行数据。
+ * 
+ * @param lyrics 歌词结构体指针
+ */
 void free_lyrics(lyrics_t *lyrics) {
     if (lyrics) {
         if (lyrics->lines) {
@@ -382,7 +455,15 @@ void free_lyrics(lyrics_t *lyrics) {
     }
 }
 
-// 添加播放音乐的函数
+/**
+ * @brief 获取歌曲播放链接
+ * 
+ * 通过代理服务器调用QQ音乐API获取歌曲播放链接。
+ * 支持多种API响应格式，兼容不同版本的返回数据结构。
+ * 
+ * @param songmid 歌曲唯一标识
+ * @return 成功返回播放链接字符串（需要调用方free），失败返回NULL
+ */
 char* get_song_url(const char *songmid) {
 #if USE_MPLAYER
     if (!songmid || strlen(songmid) == 0) {
@@ -394,7 +475,7 @@ char* get_song_url(const char *songmid) {
     char path[256];
     snprintf(path, sizeof(path), "/song/urls?id=%s", songmid);
     
-    // 调用 QQMusicAPI 获取播放链接
+    // 调用代理服务器获取播放链接
     printf("[音乐] 请求播放链接: http://192.168.60.16:3300%s\n", path);
     char *response = http_get_simple("192.168.60.16", 3300, path);
     if (!response) {
@@ -500,6 +581,7 @@ char* get_song_url(const char *songmid) {
         printf("[音乐] data 类型不支持: %d\n", data->type);
     }
     
+    // 清理资源
     cJSON_Delete(root);
     free(response);
     
@@ -509,9 +591,14 @@ char* get_song_url(const char *songmid) {
 #endif
 }
 
-// ==============================
-// 播放音乐（通过 TCP 发送给 Ubuntu）
-// ==============================
+/**
+ * @brief 播放音乐
+ * 
+ * 通过TCP发送播放命令给Ubuntu服务端，控制mplayer播放指定歌曲。
+ * 先停止当前播放，再获取播放链接，最后发送播放命令。
+ * 
+ * @param songmid 歌曲唯一标识
+ */
 void play_music(const char *songmid) {
 #if USE_MPLAYER
     printf("[音乐] play_music 函数被调用，songmid=%s\n", songmid ? songmid : "NULL");
@@ -554,9 +641,11 @@ void play_music(const char *songmid) {
 #endif
 }
 
-// ==========================
-// 2. 暂停音乐
-// ==========================
+/**
+ * @brief 暂停音乐播放
+ * 
+ * 发送暂停命令给Ubuntu服务端，暂停当前播放的音乐。
+ */
 void pause_music() {
 #if USE_MPLAYER
     if (mplayer_pid <= 0) return;
@@ -565,9 +654,11 @@ void pause_music() {
 #endif
 }
 
-// ==========================
-// 3. 继续播放
-// ==========================
+/**
+ * @brief 继续播放音乐
+ * 
+ * 发送继续命令给Ubuntu服务端，恢复暂停的音乐播放。
+ */
 void resume_music() {
 #if USE_MPLAYER
     if (mplayer_pid <= 0) return;
@@ -576,9 +667,11 @@ void resume_music() {
 #endif
 }
 
-// ==========================
-// 4. 停止音乐
-// ==========================
+/**
+ * @brief 停止音乐播放
+ * 
+ * 发送停止命令给Ubuntu服务端，停止当前播放的音乐。
+ */
 void stop_music() {
 #if USE_MPLAYER
     if (mplayer_pid <= 0) return;
@@ -588,14 +681,18 @@ void stop_music() {
 #endif
 }
 
-// ==========================
-// 5. 快进/跳转到 XX 秒
-// ==========================
+/**
+ * @brief 快进/跳转到指定时间
+ * 
+ * 发送快进命令给Ubuntu服务端，将播放进度跳转到指定时间点。
+ * 
+ * @param second 目标时间（秒）
+ */
 void seek_music(int second) {
 #if USE_MPLAYER
     if (mplayer_pid <= 0) return;
 
-    // 发送快进命令给 Ubuntu
+    // 发送快进命令给 Ubuntu（格式: SEEK:xx）
     char cmd[64];
     snprintf(cmd, sizeof(cmd), "SEEK:%d", second);
     send_command_to_ubuntu(cmd);
@@ -603,22 +700,32 @@ void seek_music(int second) {
 #endif
 }
 
-// 定时器回调：更新播放进度和歌词
+/**
+ * @brief 音乐定时器回调函数
+ * 
+ * 每秒更新播放进度、时间显示和歌词显示。
+ * 当歌曲播放完毕时自动切换到下一首。
+ * 
+ * @param timer LVGL定时器对象
+ */
 static void music_timer_cb(lv_timer_t *timer) {
     if (menu_ui.is_playing && progress_bar && menu_ui.current_music) {
+        // 增加当前播放时间
         menu_ui.current_time++;
         int total_time_sec = menu_ui.current_music->music.time;
         
+        // 检查是否播放完毕
         if (menu_ui.current_time >= total_time_sec) {
             // 歌曲播放完毕，自动切换到下一首
             if (menu_ui.current_music->next_node) {
-                // ====================== 自动切歌前 → 清空旧歌词======================
+                // 清空旧歌词
                 if (current_lyrics) {
                     free(current_lyrics->lines);
                     free(current_lyrics);
                     current_lyrics = NULL;
                 }
-                // ============================================================
+                
+                // 切换到下一首
                 menu_ui.current_music = menu_ui.current_music->next_node;
                 
                 // 如果跳转到了头节点（index=0），继续跳转到下一首
@@ -627,18 +734,27 @@ static void music_timer_cb(lv_timer_t *timer) {
                 }
             }
             
-            // 重置进度
+            // 重置播放进度
             menu_ui.current_time = 0;
             
-            // 更新界面
+            // 更新界面显示
             music_start();
+            
+            // 发送播放指令（关键修复！之前缺少这一步）
+            if (menu_ui.current_music && menu_ui.current_music->music.songmid[0] != '\0') {
+#if USE_MPLAYER
+                play_music(menu_ui.current_music->music.songmid);
+#endif
+                menu_ui.is_playing = true;
+            }
+            
             return;
         }
         
-        // 更新滑动条
+        // 更新进度条
         lv_slider_set_value(progress_bar, menu_ui.current_time, LV_ANIM_ON);
         
-        // 更新时间标签
+        // 更新当前时间标签
         if (current_time_label) {
             char time_str[10];
             sprintf(time_str, "%02d:%02d", menu_ui.current_time / 60, menu_ui.current_time % 60);
@@ -654,25 +770,36 @@ static void music_timer_cb(lv_timer_t *timer) {
 }
 
 #if spin_album_art
-// 封面旋转定时器回调
+/**
+ * @brief 专辑封面旋转定时器回调
+ * 
+ * 在播放时使专辑封面图片旋转，营造动态效果。
+ * 
+ * @param timer LVGL定时器对象
+ */
 static void rotate_timer_cb(lv_timer_t *timer) {
     if (menu_ui.is_playing && album_art_obj) {
         album_rotate_angle += 2;
         if (album_rotate_angle >= 360) {
             album_rotate_angle = 0;
         }
-        lv_obj_set_style_transform_angle(album_art_obj, album_rotate_angle*10, 0);
+        lv_obj_set_style_transform_angle(album_art_obj, album_rotate_angle * 10, 0);
     }
 }
 #endif
 
-// 滑动条值变化回调函数（支持拖动快进）
+/**
+ * @brief 进度条拖动回调函数
+ * 
+ * 处理用户拖动进度条的事件，实现手动快进功能。
+ * 
+ * @param e LVGL事件对象
+ */
 static void progress_bar_drag_cb(lv_event_t *e) {
     lv_obj_t *slider = lv_event_get_target(e);
     lv_event_code_t code = lv_event_get_code(e);
     
     if (code == LV_EVENT_VALUE_CHANGED) {
-        //menu_ui.current_time = lv_slider_get_value(slider);
         int new_time = lv_slider_get_value(slider);
         
         // 如果正在播放，同步跳转到新位置
@@ -682,8 +809,10 @@ static void progress_bar_drag_cb(lv_event_t *e) {
 #endif
         }
         
+        // 更新当前播放时间
         menu_ui.current_time = new_time;
         
+        // 更新时间显示
         if (current_time_label) {
             char time_str[10];
             sprintf(time_str, "%02d:%02d", menu_ui.current_time / 60, menu_ui.current_time % 60);
@@ -698,18 +827,26 @@ static void progress_bar_drag_cb(lv_event_t *e) {
     }
 }
 
-// 播放/暂停按钮回调
+/**
+ * @brief 播放/暂停按钮回调
+ * 
+ * 处理播放/暂停按钮的点击事件，切换播放状态。
+ * 
+ * @param e LVGL事件对象
+ */
 static void music_play_pause_cb(lv_event_t *e) {
     lv_obj_t *btn = lv_event_get_target(e);
     lv_obj_t *icon = lv_obj_get_child(btn, 0);
     
     if (menu_ui.is_playing) {
+        // 当前正在播放，切换到暂停状态
         menu_ui.is_playing = false;
         lv_img_set_src(icon, "S:/IOT/tao/picture/play.png");
 #if USE_MPLAYER
         pause_music();
 #endif
         
+        // 停止定时器
         if (music_timer) {
             lv_timer_del(music_timer);
             music_timer = NULL;
@@ -721,20 +858,22 @@ static void music_play_pause_cb(lv_event_t *e) {
         }
         #endif
     } else {
+        // 当前暂停，切换到播放状态
         menu_ui.is_playing = true;
         lv_img_set_src(icon, "S:/IOT/tao/picture/pause.png");
         
 #if USE_MPLAYER
-        // 如果是首次播放（mplayer 未启动），调用 play_music
+        // 如果是首次播放（mplayer未启动），调用play_music
         if (mplayer_pid <= 0 && menu_ui.current_music) {
             printf("[音乐] 首次播放，调用 play_music\n");
             play_music(menu_ui.current_music->music.songmid);
         } else {
-            // 如果是暂停后恢复，调用 resume_music
+            // 如果是暂停后恢复，调用resume_music
             resume_music();
         }
 #endif
         
+        // 启动定时器
         if (!music_timer) {
             music_timer = lv_timer_create(music_timer_cb, 1000, NULL);
         }
@@ -746,33 +885,44 @@ static void music_play_pause_cb(lv_event_t *e) {
     }
 }
 
-// 上一首按钮回调
+/**
+ * @brief 上一首按钮回调
+ * 
+ * 切换到上一首歌曲，保持之前的播放状态。
+ * 
+ * @param e LVGL事件对象
+ */
 static void music_prev_cb(lv_event_t *e) {
     // 保存当前播放状态
     bool was_playing = menu_ui.is_playing;
     
 #if USE_MPLAYER
+    // 停止当前播放
     send_command_to_ubuntu("STOP");
 #endif
+    
     if (menu_ui.current_music && menu_ui.current_music->prev_node) {     
-        // ==============================================
         // 清空旧歌词
         if (current_lyrics) {
             free(current_lyrics->lines);
             free(current_lyrics);
             current_lyrics = NULL;
         }
-        // ==============================================   
+        
+        // 切换到上一首
         menu_ui.current_music = menu_ui.current_music->prev_node;
         
+        // 跳过头节点（index=0）
         if (menu_ui.current_music->music.index == 0 && menu_ui.current_music->prev_node) {
             menu_ui.current_music = menu_ui.current_music->prev_node;
         }
         
+        // 重置进度
         menu_ui.current_time = 0;
         lv_slider_set_value(progress_bar, 0, LV_ANIM_OFF);
         lv_label_set_text(current_time_label, "00:00");
         
+        // 更新界面
         music_start();
         
         // 根据之前的状态决定是否播放
@@ -783,9 +933,9 @@ static void music_prev_cb(lv_event_t *e) {
 #endif
                 menu_ui.is_playing = true;
             } else {
-                // 保持暂停状态，不调用 play_music
+                // 保持暂停状态
                 menu_ui.is_playing = false;
-                mplayer_pid = -1;  // 重置 mplayer_pid，确保点击播放时会调用 play_music
+                mplayer_pid = -1;
                 // 更新播放按钮图标为播放状态
                 if (menu_ui.music_play_btn) {
                     lv_obj_t *icon = lv_obj_get_child(menu_ui.music_play_btn, 0);
@@ -798,33 +948,44 @@ static void music_prev_cb(lv_event_t *e) {
     }
 }
 
-// 下一首按钮回调
+/**
+ * @brief 下一首按钮回调
+ * 
+ * 切换到下一首歌曲，保持之前的播放状态。
+ * 
+ * @param e LVGL事件对象
+ */
 static void music_next_cb(lv_event_t *e) {
     // 保存当前播放状态
     bool was_playing = menu_ui.is_playing;
     
 #if USE_MPLAYER
+    // 停止当前播放
     send_command_to_ubuntu("STOP");
 #endif
+    
     if (menu_ui.current_music && menu_ui.current_music->next_node) {
-        // ==============================================
         // 清空旧歌词
         if (current_lyrics) {
             free(current_lyrics->lines);
             free(current_lyrics);
             current_lyrics = NULL;
         }
-        // ==============================================  
+        
+        // 切换到下一首
         menu_ui.current_music = menu_ui.current_music->next_node;
         
+        // 跳过头节点（index=0）
         if (menu_ui.current_music->music.index == 0 && menu_ui.current_music->next_node) {
             menu_ui.current_music = menu_ui.current_music->next_node;
         }
         
+        // 重置进度
         menu_ui.current_time = 0;
         lv_slider_set_value(progress_bar, 0, LV_ANIM_OFF);
         lv_label_set_text(current_time_label, "00:00");
         
+        // 更新界面
         music_start();
         
         // 根据之前的状态决定是否播放
@@ -835,9 +996,9 @@ static void music_next_cb(lv_event_t *e) {
 #endif
                 menu_ui.is_playing = true;
             } else {
-                // 保持暂停状态，不调用 play_music
+                // 保持暂停状态
                 menu_ui.is_playing = false;
-                mplayer_pid = -1;  // 重置 mplayer_pid，确保点击播放时会调用 play_music
+                mplayer_pid = -1;
                 // 更新播放按钮图标为播放状态
                 if (menu_ui.music_play_btn) {
                     lv_obj_t *icon = lv_obj_get_child(menu_ui.music_play_btn, 0);
@@ -850,7 +1011,11 @@ static void music_next_cb(lv_event_t *e) {
     }
 }
 
-// 停止音乐播放器的所有定时器
+/**
+ * @brief 停止音乐播放器的所有定时器
+ * 
+ * 停止播放进度定时器和专辑封面旋转定时器。
+ */
 void music_stop_timers(void)
 {
     if (music_timer) {
@@ -866,19 +1031,32 @@ void music_stop_timers(void)
     #endif
 }
 
+/**
+ * @brief 创建音乐播放界面
+ * 
+ * 创建完整的音乐播放界面，包括：
+ * - 返回按钮和搜索按钮
+ * - 专辑封面显示（支持旋转动画）
+ * - 歌曲标题和歌手信息
+ * - 歌词显示区域
+ * - 播放进度条和时间显示
+ * - 播放控制按钮（上一首、播放/暂停、下一首）
+ */
 void music_start(void)
 {
     printf("music_start: entering\n");
     
-    // 释放之前的歌词
-    if (current_lyrics) {
-        free_lyrics(current_lyrics);
-        current_lyrics = NULL;
-    }
-
-    lv_coord_t disp_w = lv_disp_get_hor_res(NULL);
-    lv_coord_t disp_h = lv_disp_get_ver_res(NULL);
-
+    // 重要：先清屏（这样所有旧对象都会被自动删除）
+    lv_obj_clean(lv_scr_act());
+    
+    // 重要：重置所有全局 UI 指针（因为 lv_obj_clean 已经删除了它们）
+    progress_bar = NULL;
+    current_time_label = NULL;
+    total_time_label = NULL;
+    lyric_label = NULL;
+    album_art_obj = NULL;
+    
+    // 重要：停止所有定时器（在清屏之后）
     if (music_timer) {
         lv_timer_del(music_timer);
         music_timer = NULL;
@@ -890,14 +1068,25 @@ void music_start(void)
     }
     #endif
 
-    // 设置背景颜色
+    // 释放之前的歌词资源
+    if (current_lyrics) {
+        free_lyrics(current_lyrics);
+        current_lyrics = NULL;
+    }
+
+    // 获取屏幕尺寸
+    lv_coord_t disp_w = lv_disp_get_hor_res(NULL);
+    lv_coord_t disp_h = lv_disp_get_ver_res(NULL);
+
+    // 创建背景
+    printf("创建背景\n");
     lv_obj_t *bg = lv_obj_create(lv_scr_act());
     lv_obj_set_size(bg, disp_w, disp_h);
     lv_obj_set_pos(bg, 0, 0);
     lv_obj_set_style_border_width(bg, 0, 0);
     lv_obj_set_style_bg_color(bg, lv_color_hex(0xFFFFFF), 0);
 
-    // 添加返回按钮
+    // 创建返回按钮
     lv_obj_t *back_btn = lv_btn_create(lv_scr_act());
     lv_obj_set_size(back_btn, 80, 30);
     lv_obj_set_pos(back_btn, 20, 20);
@@ -912,7 +1101,7 @@ void music_start(void)
     lv_obj_add_event_cb(back_btn, back_event_handler, LV_EVENT_CLICKED, NULL);
     lv_obj_move_foreground(back_btn);
 
-    // 添加搜索按钮
+    // 创建搜索按钮
     lv_obj_t *search_btn = lv_btn_create(lv_scr_act());
     lv_obj_set_size(search_btn, 80, 30);
     lv_obj_set_pos(search_btn, disp_w - 100, 20);
@@ -928,6 +1117,7 @@ void music_start(void)
     lv_obj_add_event_cb(search_btn, open_search_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_move_foreground(search_btn);
 
+    // 获取当前播放的音乐
     music_list_p current = menu_ui.current_music;
     if (!current) {
         printf("Error: menu_ui.current_music is NULL!\n");
@@ -939,8 +1129,7 @@ void music_start(void)
         return;
     }
 
-    
-    // 专辑封面图片
+    // 创建专辑封面图片
     lv_obj_t *album_art = lv_img_create(lv_scr_act());
     lv_img_set_src(album_art, current->music.img);
     lv_obj_set_size(album_art, 60, 60);
@@ -948,8 +1137,8 @@ void music_start(void)
     lv_obj_set_style_transform_zoom(album_art, 768, 0);
     lv_obj_set_style_radius(album_art, 100, 0);
     lv_obj_set_style_clip_corner(album_art, 1, 0);
-    
 
+    // 配置封面旋转（如果启用）
     #if spin_album_art
     lv_obj_set_style_transform_pivot_x(album_art, 30, 0);
     lv_obj_set_style_transform_pivot_y(album_art, 30, 0);
@@ -959,7 +1148,7 @@ void music_start(void)
     }
     #endif
     
-    // 右侧信息区域
+    // 创建右侧信息区域（标题和歌手）
     lv_obj_t *title_label = lv_label_create(lv_scr_act());
     lv_label_set_text(title_label, current->music.title);
     lv_obj_set_style_text_font(title_label, &chinese, 0);
@@ -972,21 +1161,22 @@ void music_start(void)
     lv_obj_set_style_text_color(artist_label, lv_color_hex(0xAAAAAA), 0);
     lv_obj_set_pos(artist_label, 280, 80);
 
-    // 从API获取歌词（非阻塞模式）
+    // 从API获取歌词
     printf("music_start: trying to get lyrics for %s\n", current->music.title);
     
     char *songmid_to_use = NULL;
     
-    // 优先使用结构体中已有的 songmid
+    // 优先使用已有的songmid
     if (current->music.songmid[0] != '\0') {
         songmid_to_use = current->music.songmid;
         printf("music_start: using stored songmid = %s\n", songmid_to_use);
     } else {
-        // 如果没有 songmid，再通过搜索获取
+        // 否则通过搜索获取
         songmid_to_use = search_song(current->music.title, current->music.artist);
         printf("music_start: searched songmid = %s\n", songmid_to_use ? songmid_to_use : "NULL");
     }
     
+    // 获取歌词
     if (songmid_to_use) {
         current_lyrics = get_lyrics(songmid_to_use);
         printf("music_start: lyrics count = %d\n", current_lyrics ? current_lyrics->count : 0);
@@ -994,12 +1184,12 @@ void music_start(void)
         printf("music_start: failed to get songmid\n");
     }
     
-    // 只有动态分配的 songmid 需要释放
+    // 释放动态分配的songmid
     if (songmid_to_use != current->music.songmid) {
         free(songmid_to_use);
     }
 
-    // 歌词显示区域
+    // 创建歌词显示区域
     lyric_label = lv_label_create(lv_scr_act());
     if (current_lyrics && current_lyrics->count > 0) {
         const char *lyric = get_current_lyric(current_lyrics, menu_ui.current_time);
@@ -1008,13 +1198,13 @@ void music_start(void)
         lv_label_set_text(lyric_label, "暂无歌词");
     }
     lv_obj_set_style_text_font(lyric_label, &chinese, 0);
-    lv_obj_set_style_text_color(lyric_label, lv_color_hex(0xFF69B4), 0);  // 粉色高亮显示
+    lv_obj_set_style_text_color(lyric_label, lv_color_hex(0xFF69B4), 0);  // 粉色高亮
     lv_obj_set_style_text_align(lyric_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_pos(lyric_label, 280, 110);
     lv_obj_set_size(lyric_label, 400, 230);
     lv_label_set_long_mode(lyric_label, LV_LABEL_LONG_WRAP);
 
-    // 底部控制区域
+    // 创建底部控制区域
     int total_time_sec = current->music.time;
     
     // 当前时间标签
@@ -1026,7 +1216,7 @@ void music_start(void)
     lv_obj_set_style_text_color(current_time_label, lv_color_hex(0x444444), 0);
     lv_obj_set_pos(current_time_label, 80, disp_h - 100);
 
-    // 滑动条
+    // 创建进度条
     progress_bar = lv_slider_create(lv_scr_act());
     lv_obj_set_size(progress_bar, 520, 15);
     lv_obj_set_pos(progress_bar, 150, disp_h - 100);
@@ -1046,7 +1236,7 @@ void music_start(void)
     lv_obj_set_style_text_color(total_time_label, lv_color_hex(0x444444), 0);
     lv_obj_set_pos(total_time_label, 680, disp_h - 100);
 
-    // 上一首按钮
+    // 创建上一首按钮
     lv_obj_t *prev_btn = lv_btn_create(lv_scr_act());
     lv_obj_set_size(prev_btn, 50, 50);
     lv_obj_set_pos(prev_btn, 280, disp_h - 60);
@@ -1060,7 +1250,7 @@ void music_start(void)
     lv_obj_center(prev_img);
     lv_obj_add_event_cb(prev_btn, music_prev_cb, LV_EVENT_CLICKED, NULL);
 
-    // 播放/暂停按钮
+    // 创建播放/暂停按钮
     lv_obj_t *play_btn = lv_btn_create(lv_scr_act());
     lv_obj_set_size(play_btn, 60, 60);
     lv_obj_set_pos(play_btn, 350, disp_h - 65);
@@ -1079,7 +1269,7 @@ void music_start(void)
     lv_obj_center(play_img);
     lv_obj_add_event_cb(play_btn, music_play_pause_cb, LV_EVENT_CLICKED, NULL);
 
-    // 下一首按钮
+    // 创建下一首按钮
     lv_obj_t *next_btn = lv_btn_create(lv_scr_act());
     lv_obj_set_size(next_btn, 50, 50);
     lv_obj_set_pos(next_btn, 430, disp_h - 60);
@@ -1094,8 +1284,14 @@ void music_start(void)
     lv_obj_add_event_cb(next_btn, music_next_cb, LV_EVENT_CLICKED, NULL);
 }
 
-// 搜索歌曲返回结果列表
-// 直接使用你已定义的 search_results_t / search_result_t
+/**
+ * @brief 批量搜索歌曲
+ * 
+ * 通过代理服务器搜索QQ音乐，返回最多5个匹配结果。
+ * 
+ * @param song_name 歌曲名称关键词
+ * @return 成功返回搜索结果结构体指针（需要调用方free），失败返回NULL
+ */
 search_results_t* search_song_batch(const char *song_name)
 {
     printf("\n【批量搜索】歌名=%s\n", song_name);
@@ -1103,12 +1299,13 @@ search_results_t* search_song_batch(const char *song_name)
     // 分配结果内存
     search_results_t *result = malloc(sizeof(search_results_t));
     result->count = 0;
-    // 最多取前5个
-    result->items = malloc(sizeof(search_result_t) * 5);
+    result->items = malloc(sizeof(search_result_t) * 5);  // 最多取前5个
 
+    // URL编码搜索关键词
     char encoded_name[256];
     url_encode(encoded_name, song_name);
 
+    // 创建TCP连接
     int sockfd = socket(AF_INET, SOCK_STREAM, 0);
     if (sockfd < 0) {
         free(result->items);
@@ -1116,16 +1313,18 @@ search_results_t* search_song_batch(const char *song_name)
         return NULL;
     }
 
-    // 超时设置
+    // 设置超时（2秒）
     struct timeval timeout = {2, 0};
     setsockopt(sockfd, SOL_SOCKET, SO_SNDTIMEO, (char*)&timeout, sizeof(timeout));
     setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, (char*)&timeout, sizeof(timeout));
 
+    // 设置代理服务器地址
     struct sockaddr_in server_addr;
     server_addr.sin_family = AF_INET;
     server_addr.sin_port = htons(3300);
     inet_pton(AF_INET, "192.168.60.16", &server_addr.sin_addr);
 
+    // 连接代理服务器
     if (connect(sockfd, (struct sockaddr*)&server_addr, sizeof(server_addr)) < 0) {
         close(sockfd);
         free(result->items);
@@ -1133,7 +1332,7 @@ search_results_t* search_song_batch(const char *song_name)
         return NULL;
     }
 
-    // HTTP 请求
+    // 构建HTTP GET请求
     char req[1024];
     snprintf(req, sizeof(req),
         "GET /search?key=%s HTTP/1.1\r\n"
@@ -1141,51 +1340,46 @@ search_results_t* search_song_batch(const char *song_name)
         "Connection: close\r\n\r\n",
         encoded_name);
 
+    // 发送请求
     send(sockfd, req, strlen(req), 0);
 
-    // 你原来的 4096 缓冲区不变
+    // 接收响应
     char recv_buf[4096] = {0};
     int n;
     while ((n = recv(sockfd, recv_buf + strlen(recv_buf), sizeof(recv_buf)-strlen(recv_buf)-1, 0)) > 0);
     close(sockfd);
 
+    // 解析响应，提取歌曲信息
     char *ptr = recv_buf;
 
     while (result->count < 5)
     {
-        //// 顺序：albummid → interval → singer → songmid
+        // 按顺序查找字段：albummid → interval → singer → songmid → songname
         char *albummid_str = strstr(ptr, "\"albummid\":\"");
         if (!albummid_str) break;
 
         char *interval_str = strstr(albummid_str, "\"interval\":");
         if (!interval_str) break;
 
-        // 1. 找 singer 块
         char *singer_block = strstr(interval_str, "\"singer\":[");
         if (!singer_block) break;
 
-        // 2. 找 songmid
         char *songmid_str = strstr(singer_block, "\"songmid\":\"");
         if (!songmid_str) break;
 
-        // 3. 找 songname
         char *songname_str = strstr(songmid_str, "\"songname\":\"");
         if (!songname_str) break;
 
         ptr = songname_str + 1;
 
-        // --------------------------
         // 提取 albummid
-        // --------------------------
         char albummid[128] = {0};
         char *am_end = strchr(albummid_str + 12, '"');
         if (am_end) strncpy(albummid, albummid_str + 12, am_end - (albummid_str + 12));
 
-        // --------------------------
-        // 提取 interval  +11 ✅
-        // --------------------------
+        // 提取 interval（歌曲时长）
         int interval = 0;
-        sscanf(interval_str + 11, "%d", &interval);  // 这里改成 +11
+        sscanf(interval_str + 11, "%d", &interval);
 
         // 提取 songmid
         char songmid[50] = {0};
@@ -1199,7 +1393,7 @@ search_results_t* search_song_batch(const char *song_name)
         if (n_end)
             strncpy(songname, songname_str + 12, n_end - (songname_str + 12));
 
-        // 提取歌手（用你之前修正后的 +8）
+        // 提取歌手名
         char singer_name[100] = {0};
         char *name_str = strstr(singer_block, "\"name\":\"");
         if (name_str && name_str < songmid_str)
@@ -1209,17 +1403,15 @@ search_results_t* search_song_batch(const char *song_name)
                 strncpy(singer_name, name_str + 8, a_end - (name_str + 8));
         }
 
-        // 保存到你的结构体
+        // 保存到结果结构体
         strncpy(result->items[result->count].albummid, albummid, sizeof(result->items[result->count].albummid)-1);
         strncpy(result->items[result->count].songmid, songmid, sizeof(result->items[result->count].songmid)-1);
         strncpy(result->items[result->count].songname, songname, sizeof(result->items[result->count].songname)-1);
         strncpy(result->items[result->count].artist, singer_name, sizeof(result->items[result->count].artist)-1);
-        // interval 先填个默认值
         result->items[result->count].interval = interval;
 
         printf("【找到第%d首】%s - %s |songmid= %s |time: %d s|albummid= %s\n",
-               result->count + 1,
-               songname, singer_name, songmid, interval, albummid);
+               result->count + 1, songname, singer_name, songmid, interval, albummid);
 
         result->count++;
     }
@@ -1227,7 +1419,13 @@ search_results_t* search_song_batch(const char *song_name)
     return result;
 }
 
-// 释放搜索结果
+/**
+ * @brief 释放搜索结果内存
+ * 
+ * 释放搜索结果结构体及其包含的项目数组。
+ * 
+ * @param results 搜索结果结构体指针
+ */
 void free_search_results(search_results_t *results) {
     if (results) {
         if (results->items) {
@@ -1237,11 +1435,17 @@ void free_search_results(search_results_t *results) {
     }
 }
 
-// 静态变量：搜索结果
-static search_results_t *current_search_results = NULL;
-static lv_obj_t *search_list = NULL;
+// ==================== 搜索界面相关全局变量 ====================
+static search_results_t *current_search_results = NULL;  // 当前搜索结果
+static lv_obj_t *search_list = NULL;                     // 搜索结果列表控件
 
-// 搜索结果项点击回调
+/**
+ * @brief 搜索结果项点击回调
+ * 
+ * 用户点击搜索结果中的某首歌曲时，将该歌曲添加到播放列表并返回播放界面。
+ * 
+ * @param e LVGL事件对象
+ */
 static void search_item_cb(lv_event_t *e) {
     search_result_t *result = (search_result_t*)lv_event_get_user_data(e);
     printf("【点击歌曲】%s - %s\n", result->songname, result->artist);
@@ -1256,42 +1460,49 @@ static void search_item_cb(lv_event_t *e) {
     strncpy(new_music.songmid, result->songmid, sizeof(new_music.songmid) - 1);
     new_music.time = result->interval;
 
-    // 添加到链表
+    // 添加到播放列表链表
     extern music_list_p music_list_head;
     insert_node_tail(music_list_head, new_music);
     music_count++;
 
+    // 重要：更新当前播放指针为新添加的歌曲
+    // 找到刚添加的节点（链表尾部）
+    music_list_p temp = music_list_head;
+    while (temp->next_node != music_list_head) {
+        temp = temp->next_node;
+    }
+    menu_ui.current_music = temp;
+
     printf("✅ 已添加到播放列表：%s\n", new_music.title);
 
-    // 返回音乐播放器
+    // 返回音乐播放界面
     music_start();
 }
 
-// 搜索按钮回调
+/**
+ * @brief 搜索按钮回调
+ * 
+ * 用户点击搜索按钮时，执行搜索并显示结果列表。
+ * 
+ * @param e LVGL 事件对象
+ */
 static void search_btn_cb(lv_event_t *e) {
     lv_obj_t *textarea = (lv_obj_t*)lv_event_get_user_data(e);
     const char *text = lv_textarea_get_text(textarea);
     
+    // 检查输入是否为空
     if (strlen(text) == 0) {
         printf("请输入搜索关键词\n");
         return;
     }
 
-    // 安全清空旧列表（不用宏，直接循环）
+    // 删除旧的搜索列表对象并重新创建
     if (search_list != NULL) {
-        uint32_t i = 0;
-        lv_obj_t *child;
-        do {
-            child = lv_obj_get_child(search_list, i);
-            if (child) {
-                lv_obj_remove_event_cb(child, search_item_cb);
-                i++;
-            }
-        } while (child != NULL);
-        lv_obj_clean(search_list);
+        lv_obj_del(search_list);
+        search_list = NULL;
     }
 
-    // 释放旧的搜索结果
+    // 释放旧的搜索结果内存
     if (current_search_results != NULL) {
         free_search_results(current_search_results);
         current_search_results = NULL;
@@ -1304,6 +1515,18 @@ static void search_btn_cb(lv_event_t *e) {
         return;
     }
 
+    // 重新创建搜索结果列表
+    lv_coord_t disp_w = lv_disp_get_hor_res(NULL);
+    lv_coord_t disp_h = lv_disp_get_ver_res(NULL);
+    search_list = lv_obj_create(lv_scr_act());
+    lv_obj_set_size(search_list, disp_w - 40, disp_h - 180);
+    lv_obj_set_pos(search_list, 20, 80);
+    lv_obj_set_style_bg_color(search_list, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_border_width(search_list, 0, 0);
+    lv_obj_set_flex_flow(search_list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_all(search_list, 0, 0);
+    lv_obj_set_style_pad_gap(search_list, 5, 0);
+
     // 显示搜索结果到列表
     for (int i = 0; i < current_search_results->count; i++) {
         lv_obj_t *item = lv_btn_create(search_list);
@@ -1312,7 +1535,7 @@ static void search_btn_cb(lv_event_t *e) {
         lv_obj_set_style_border_width(item, 0, 0);
         lv_obj_set_style_radius(item, 5, 0);
 
-        // 歌名
+        // 歌名标签
         lv_obj_t *songname_label = lv_label_create(item);
         lv_label_set_text(songname_label, current_search_results->items[i].songname);
         lv_obj_set_style_text_font(songname_label, &chinese, 0);
@@ -1321,7 +1544,7 @@ static void search_btn_cb(lv_event_t *e) {
         lv_label_set_long_mode(songname_label, LV_LABEL_LONG_DOT);
         lv_obj_set_width(songname_label, 480);
 
-        // 歌手
+        // 歌手标签
         lv_obj_t *artist_label = lv_label_create(item);
         lv_label_set_text(artist_label, current_search_results->items[i].artist);
         lv_obj_set_style_text_font(artist_label, &chinese_ziku, 0);
@@ -1333,49 +1556,97 @@ static void search_btn_cb(lv_event_t *e) {
     }
 }
 
-// 搜索界面返回回调
+/**
+ * @brief 搜索界面返回按钮回调
+ * 
+ * 用户点击返回按钮时，清空搜索结果并返回音乐播放界面。
+ * 
+ * @param e LVGL 事件对象
+ */
 static void search_back_cb(lv_event_t *e) {
-    // 安全清空列表（不用宏，直接循环）
+    // 删除整个搜索列表对象（而不是只清空内容）
     if (search_list != NULL) {
-        uint32_t i = 0;
-        lv_obj_t *child;
-        do {
-            child = lv_obj_get_child(search_list, i);
-            if (child) {
-                lv_obj_remove_event_cb(child, search_item_cb);
-                i++;
-            }
-        } while (child != NULL);
-        lv_obj_clean(search_list);
+        lv_obj_del(search_list);
+        search_list = NULL;
     }
 
-    // 释放搜索结果
+    // 释放搜索结果内存
     if (current_search_results != NULL) {
         free_search_results(current_search_results);
         current_search_results = NULL;
     }
 
-    // 返回播放界面
+    // 清理虚拟键盘对象
+    if (kb) {
+        lv_obj_del(kb);
+        kb = NULL;
+    }
+
+    // 返回音乐播放界面
     music_start();
 }
 
-// 音乐搜索界面
+/**
+ * @brief 创建音乐搜索界面
+ * 
+ * 创建搜索界面，包含：
+ * - 返回按钮
+ * - 搜索输入框（带虚拟键盘）
+ * - 搜索按钮
+ * - 搜索结果列表
+ */
 void music_search_screen(void) {
     lv_coord_t disp_w = lv_disp_get_hor_res(NULL);
     lv_coord_t disp_h = lv_disp_get_ver_res(NULL);
 
-    // 清空屏幕
-    lv_obj_clean(lv_scr_act());
+    // 重要：先停止所有定时器，防止访问已删除的对象
+    extern lv_timer_t *music_timer;
+    extern lv_timer_t *rotate_timer;
+    if (music_timer) {
+        lv_timer_del(music_timer);
+        music_timer = NULL;
+    }
+    #if spin_album_art
+    if (rotate_timer) {
+        lv_timer_del(rotate_timer);
+        rotate_timer = NULL;
+    }
+    #endif
 
-    // 设置背景
-    lv_obj_t *bg = lv_obj_create(lv_scr_act());
+    // 重要：先释放之前的搜索结果资源
+    if (current_search_results != NULL) {
+        free_search_results(current_search_results);
+        current_search_results = NULL;
+    }
+
+    // 重要：获取并验证屏幕对象
+    lv_obj_t *scr = lv_scr_act();
+    if (!scr) {
+        printf("Error: No screen found!\n");
+        return;
+    }
+    
+    // 重要：使用 lv_obj_clean 一次性清空屏幕
+    lv_obj_clean(scr);
+    
+    // 重要：重置所有全局 UI 指针
+    progress_bar = NULL;
+    current_time_label = NULL;
+    total_time_label = NULL;
+    lyric_label = NULL;
+    album_art_obj = NULL;
+    search_list = NULL;
+    kb = NULL;
+
+    // 创建背景
+    lv_obj_t *bg = lv_obj_create(scr);
     lv_obj_set_size(bg, disp_w, disp_h);
     lv_obj_set_pos(bg, 0, 0);
     lv_obj_set_style_border_width(bg, 0, 0);
     lv_obj_set_style_bg_color(bg, lv_color_hex(0xFFFFFF), 0);
 
-    // 返回按钮
-    lv_obj_t *back_btn = lv_btn_create(lv_scr_act());
+    // 创建返回按钮
+    lv_obj_t *back_btn = lv_btn_create(scr);
     lv_obj_set_size(back_btn, 80, 30);
     lv_obj_set_pos(back_btn, 20, 20);
     lv_obj_set_style_bg_color(back_btn, lv_color_hex(0x333333), 0);
@@ -1389,16 +1660,16 @@ void music_search_screen(void) {
     lv_obj_center(back_label);
     lv_obj_add_event_cb(back_btn, search_back_cb, LV_EVENT_CLICKED, NULL);
 
-    // 搜索栏
-    lv_obj_t *search_area = lv_obj_create(lv_scr_act());
+    // 创建搜索栏背景
+    lv_obj_t *search_area = lv_obj_create(scr);
     lv_obj_set_size(search_area, disp_w - 120, 50);
     lv_obj_set_pos(search_area, 100, 20);
     lv_obj_set_style_bg_color(search_area, lv_color_hex(0xF5F5F5), 0);
     lv_obj_set_style_radius(search_area, 25, 0);
     lv_obj_set_style_border_width(search_area, 0, 0);
 
-    // 搜索输入框
-    lv_obj_t *textarea = lv_textarea_create(lv_scr_act());
+    // 创建搜索输入框
+    lv_obj_t *textarea = lv_textarea_create(scr);
     lv_obj_set_size(textarea, disp_w - 200, 50);
     lv_obj_set_pos(textarea, 100, 20);
     lv_textarea_set_placeholder_text(textarea, "请输入歌名搜索...");
@@ -1408,27 +1679,28 @@ void music_search_screen(void) {
     lv_textarea_set_one_line(textarea, true);
 
     // 创建虚拟键盘（底部居中，初始隐藏）
-    static lv_obj_t *kb = NULL;
+    printf("14.1: 创建键盘前，scr=%p\n", scr);
     if (kb) {
+        printf("14.2: 删除旧键盘\n");
         lv_obj_del(kb);
+        kb = NULL;
     }
-    kb = lv_keyboard_create(lv_scr_act());
+    printf("14.3: 创建键盘\n");
+    kb = lv_keyboard_create(scr);
     lv_obj_set_size(kb, disp_w, 240);
     lv_obj_align(kb, LV_ALIGN_BOTTOM_MID, 0, 0);
     lv_keyboard_set_mode(kb, LV_KEYBOARD_MODE_TEXT_LOWER);
     lv_obj_add_flag(kb, LV_OBJ_FLAG_HIDDEN);
-    
-    // 为输入框添加焦点事件回调
+    // 为输入框添加焦点事件回调（控制键盘显示/隐藏）
     lv_obj_add_event_cb(textarea, music_search_ta_event_cb, LV_EVENT_ALL, kb);
 
-    // 搜索按钮
-    lv_obj_t *search_btn = lv_btn_create(lv_scr_act());
+    // 创建搜索按钮
+    lv_obj_t *search_btn = lv_btn_create(scr);
     lv_obj_set_size(search_btn, 80, 40);
     lv_obj_set_pos(search_btn, disp_w - 90, 25);
     lv_obj_set_style_bg_color(search_btn, lv_color_hex(0xFF69B4), 0);
     lv_obj_set_style_radius(search_btn, 20, 0);
     lv_obj_set_style_border_width(search_btn, 0, 0);
-
     lv_obj_t *search_label = lv_label_create(search_btn);
     lv_label_set_text(search_label, "搜索");
     lv_obj_set_style_text_font(search_label, &chinese_ziku, 0);
@@ -1436,8 +1708,8 @@ void music_search_screen(void) {
     lv_obj_center(search_label);
     lv_obj_add_event_cb(search_btn, search_btn_cb, LV_EVENT_CLICKED, textarea);
 
-    // 搜索结果列表（放在搜索栏下方、键盘上方）
-    search_list = lv_obj_create(lv_scr_act());
+    // 创建搜索结果列表（放在搜索栏下方、键盘上方）
+    search_list = lv_obj_create(scr);
     lv_obj_set_size(search_list, disp_w - 40, disp_h - 180);
     lv_obj_set_pos(search_list, 20, 80);
     lv_obj_set_style_bg_color(search_list, lv_color_hex(0xFFFFFF), 0);
@@ -1447,7 +1719,13 @@ void music_search_screen(void) {
     lv_obj_set_style_pad_gap(search_list, 5, 0);
 }
 
-// 搜索输入框事件回调（显示/隐藏键盘）
+/**
+ * @brief 搜索输入框事件回调
+ * 
+ * 处理输入框的焦点事件，显示或隐藏虚拟键盘。
+ * 
+ * @param e LVGL事件对象
+ */
 static void music_search_ta_event_cb(lv_event_t *e) {
     lv_event_code_t code = lv_event_get_code(e);
     lv_obj_t *ta = lv_event_get_target(e);
@@ -1470,7 +1748,13 @@ static void music_search_ta_event_cb(lv_event_t *e) {
     }
 }
 
-// 搜索按钮回调（从音乐播放器界面）
+/**
+ * @brief 打开搜索界面回调
+ * 
+ * 从音乐播放界面点击搜索按钮时调用，跳转到搜索界面。
+ * 
+ * @param e LVGL事件对象
+ */
 static void open_search_cb(lv_event_t *e) {
     music_search_screen();
 }

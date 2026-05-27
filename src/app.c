@@ -1,3 +1,14 @@
+/**
+ * @file app.c
+ * @brief 应用列表和功能模块实现
+ * 
+ * 本文件包含以下功能模块：
+ * 1. 应用列表页面（支持左右滑动切换）
+ * 2. 电话功能（数字键盘输入和拨打界面）
+ * 3. 小说阅读功能（从文件读取小说内容）
+ * 4. 时间设置功能（使用滚轮组件选择时间）
+ */
+
 #include "../include/app.h"
 
 /* 应用列表页面数量 */
@@ -13,10 +24,21 @@ static lv_obj_t *dot_container = NULL;      // 应用列表页面指示器父容
 static lv_obj_t *dot[APPLIST_PAGE_COUNT];   // 应用列表页面指示器数组
 
 // 时间设置相关全局变量
-static lv_obj_t *g_roller_hour = NULL;
-static lv_obj_t *g_roller_min = NULL;
-static lv_obj_t *g_time_status_label = NULL;
+static lv_obj_t *g_roller_hour = NULL;      // 小时选择滚轮
+static lv_obj_t *g_roller_min = NULL;       // 分钟选择滚轮
+static lv_obj_t *g_time_status_label = NULL; // 时间状态显示标签
 
+/**
+ * @brief 返回事件处理函数
+ * 
+ * 处理从子页面返回主菜单的逻辑：
+ * 1. 停止音乐播放器定时器
+ * 2. 保存当前播放状态
+ * 3. 清理当前屏幕
+ * 4. 初始化主菜单
+ * 
+ * @param e LVGL事件对象
+ */
 void back_event_handler(lv_event_t *e)
 {
     lv_obj_t *scr = lv_scr_act();
@@ -37,14 +59,21 @@ void back_event_handler(lv_event_t *e)
 }
 
 
-// 数字键盘点击回调函数
+/**
+ * @brief 数字键盘点击回调函数
+ * 
+ * 当用户点击数字键盘按钮时，将数字添加到电话号码中
+ * 
+ * @param e LVGL事件对象
+ */
 static void numpad_btn_cb(lv_event_t *e) {
     lv_obj_t *btn = lv_event_get_target(e);
     const char *num = lv_event_get_user_data(e);
 
     int len = strlen(phone_number);
+    // 限制电话号码长度不超过19位
     if (len < 19 && num != NULL) {
-        strcat(phone_number, num);      //字符串拼接，每点击一个数字，就拼接一个数字
+        strcat(phone_number, num);  // 字符串拼接
         // 更新输入框显示
         lv_obj_t *input_label = lv_obj_get_user_data(btn);
         if (input_label) {
@@ -53,18 +82,30 @@ static void numpad_btn_cb(lv_event_t *e) {
     }
 }
 
-// 清除按钮回调函数
+/**
+ * @brief 清除按钮回调函数
+ * 
+ * 清空当前输入的电话号码
+ * 
+ * @param e LVGL事件对象
+ */
 static void clear_btn_cb(lv_event_t *e) {
     phone_number[0] = '\0';
     // 更新输入框显示
-    lv_obj_t *btn = lv_event_get_target(e);     // 获取当前点击的按钮
-    lv_obj_t *input_label = lv_obj_get_user_data(btn); // 获取当前点击的按钮的用户数据，即输入框
+    lv_obj_t *btn = lv_event_get_target(e);
+    lv_obj_t *input_label = lv_obj_get_user_data(btn);
     if (input_label) {
         lv_label_set_text(input_label, "");
     }
 }
 
-// 删除按钮回调函数
+/**
+ * @brief 删除按钮回调函数
+ * 
+ * 删除电话号码的最后一位
+ * 
+ * @param e LVGL事件对象
+ */
 static void delete_btn_cb(lv_event_t *e) {
     int len = strlen(phone_number);
     if (len > 0) {
@@ -78,7 +119,13 @@ static void delete_btn_cb(lv_event_t *e) {
     }
 }
 
-// 拨打按钮回调函数
+/**
+ * @brief 拨打按钮回调函数
+ * 
+ * 显示拨打界面，显示正在拨打的电话号码
+ * 
+ * @param e LVGL事件对象
+ */
 static void call_btn_cb(lv_event_t *e) {
     printf("拨打电话: %s\n", phone_number);
 
@@ -117,16 +164,19 @@ static void call_btn_cb(lv_event_t *e) {
     lv_obj_set_style_text_color(calling_title, lv_color_hex(0xFFFFFF), 0);
     lv_obj_align(calling_title, LV_ALIGN_TOP_MID, 0, 100);
 
-    // 电话号码标签
+    // 电话号码标签（绿色高亮显示）
     lv_obj_t *phone_label = lv_label_create(lv_scr_act());
     lv_label_set_text(phone_label, phone_number);
     lv_obj_set_style_text_font(phone_label, &lv_font_montserrat_48, 0);
     lv_obj_set_style_text_color(phone_label, lv_color_hex(0x00ff88), 0);
     lv_obj_align(phone_label, LV_ALIGN_TOP_MID, 0, 180);
-
 }
 
-
+/**
+ * @brief 小说阅读功能入口
+ * 
+ * 从 novel.txt 文件读取小说内容并显示
+ */
 void quote_start(void)
 {
     // 设置背景颜色
@@ -143,7 +193,7 @@ void quote_start(void)
     lv_obj_set_style_bg_color(back_btn, lv_color_hex(0x333333), 0);
     lv_obj_set_style_radius(back_btn, 5, 0);
 
-    //让按钮悬浮固定，不跟着滚动
+    // 让按钮悬浮固定，不跟着滚动
     lv_obj_add_flag(back_btn, LV_OBJ_FLAG_FLOATING);
 
     lv_obj_t *back_label = lv_label_create(back_btn);
@@ -170,7 +220,6 @@ void quote_start(void)
     lv_obj_align_to(sub_title, title, LV_ALIGN_OUT_BOTTOM_MID, 0, 15);  // 在标题下方15像素处居中
 
     // 从novel.txt读取内容
-
     FILE *fp = fopen("novel.txt", "r");
     if (fp == NULL) {
         printf("open novel.txt failed\n");
@@ -195,6 +244,11 @@ void quote_start(void)
     lv_label_set_long_mode(text_label, LV_LABEL_LONG_WRAP);  // 自动换行
 }
 
+/**
+ * @brief 电话功能入口
+ * 
+ * 创建电话拨号界面，包含数字键盘和拨打按钮
+ */
 void phone_start(void)
 {
     // 获取屏幕分辨率
@@ -235,7 +289,7 @@ void phone_start(void)
     lv_obj_set_style_text_color(title, lv_color_hex(0xFFFFFF), 0);
     lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 20);
 
-    // 创建输入框背景（上移）
+    // 创建输入框背景
     lv_obj_t *input_bg = lv_obj_create(lv_scr_act());
     lv_obj_set_size(input_bg, disp_w - 60, 60);
     lv_obj_set_pos(input_bg, 30, 70);
@@ -273,7 +327,7 @@ void phone_start(void)
 
         lv_obj_set_style_bg_color(btn, lv_color_hex(0x333333), 0);
         lv_obj_set_style_bg_color(btn, lv_color_hex(0x444444), LV_STATE_PRESSED);
-        lv_obj_set_style_radius(btn, 32, 0);
+        lv_obj_set_style_radius(btn, 32, 0);  // 圆形按钮
         lv_obj_set_style_border_width(btn, 0, 0);
 
         // 创建数字标签
@@ -283,7 +337,7 @@ void phone_start(void)
         lv_obj_set_style_text_color(num_label, lv_color_hex(0xFFFFFF), 0);
         lv_obj_center(num_label);
 
-        // 设置用户数据用于回调
+        // 设置用户数据用于回调（传递输入标签指针）
         lv_obj_set_user_data(btn, input_label);
 
         // 添加点击事件
@@ -296,7 +350,7 @@ void phone_start(void)
         }
     }
 
-    // 添加清除按钮（在键盘顶部左侧）
+    // 添加清除按钮（在键盘顶部右侧）
     lv_obj_t *clear_btn = lv_btn_create(numpad);
     lv_obj_set_size(clear_btn, 50, 50);
     lv_obj_set_pos(clear_btn, 250, 80);
@@ -327,7 +381,7 @@ void phone_start(void)
     lv_obj_set_user_data(delete_btn, input_label);
     lv_obj_add_event_cb(delete_btn, delete_btn_cb, LV_EVENT_CLICKED, NULL);
 
-    // 添加拨打按钮（绿色，缩小尺寸）
+    // 添加拨打按钮（绿色圆形按钮，位于右下角）
     lv_obj_t *call_btn = lv_btn_create(lv_scr_act());
     lv_obj_set_size(call_btn, 80, 80);
     lv_obj_align(call_btn, LV_ALIGN_BOTTOM_RIGHT, -20, -10);
@@ -344,28 +398,47 @@ void phone_start(void)
 }
 
 
-// 更新底部圆点指示器
+/**
+ * @brief 更新底部圆点指示器
+ * 
+ * 根据当前页面索引更新圆点的颜色和大小
+ * 
+ * @param cur_page 当前页面索引
+ */
 static void update_indicator(int cur_page) {
     for (int i = 0; i < APPLIST_PAGE_COUNT; i++) {
         if (i == cur_page) {
+            // 当前页面的圆点：白色，较大
             lv_obj_set_style_bg_color(dot[i], lv_color_white(), 0);
             lv_obj_set_size(dot[i], 10, 10);
         } else {
+            // 非当前页面的圆点：灰色，较小
             lv_obj_set_style_bg_color(dot[i], lv_color_hex(0x888888), 0);
             lv_obj_set_size(dot[i], 6, 6);
         }
     }
 }
 
-// 滑动事件回调（LVGL v8.0 标准写法）
+/**
+ * @brief 滑动事件回调
+ * 
+ * 当用户滑动应用列表时，计算当前页面索引并更新指示器
+ * 
+ * @param e LVGL事件对象
+ */
 static void scroll_event_cb(lv_event_t *e) {
     lv_obj_t *obj = lv_event_get_target(e);         // 获取事件目标对象
-    lv_coord_t x = lv_obj_get_scroll_x(obj);        // 获取当前滚动位置，滚了多少像素点
-    lv_coord_t disp_w = lv_disp_get_hor_res(NULL);    // 获取屏幕宽度
-    int idx = (x + disp_w / 2) / disp_w;            // 计算当前页面索引（滚>一半，切换下一页）
+    lv_coord_t x = lv_obj_get_scroll_x(obj);        // 获取当前滚动位置
+    lv_coord_t disp_w = lv_disp_get_hor_res(NULL);  // 获取屏幕宽度
+    int idx = (x + disp_w / 2) / disp_w;            // 计算当前页面索引（滚动超过一半切换页面）
     update_indicator(idx);
 }
 
+/**
+ * @brief 应用列表页面入口
+ * 
+ * 创建支持左右滑动切换的应用列表界面
+ */
 void applist_start(void) {
     // 获取屏幕分辨率
     lv_coord_t disp_w = lv_disp_get_hor_res(NULL);
@@ -403,18 +476,18 @@ void applist_start(void) {
     lv_obj_set_style_radius(page_parent, 10, 0);
     lv_obj_set_style_border_width(page_parent, 0, 0);
     lv_obj_set_scroll_dir(page_parent, LV_DIR_HOR);           // 水平滑动
-    lv_obj_set_scroll_snap_x(page_parent, LV_SCROLL_SNAP_CENTER); // 分页吸附,滑动超过一半，切换下一页，并居中
+    lv_obj_set_scroll_snap_x(page_parent, LV_SCROLL_SNAP_CENTER); // 分页吸附
     lv_obj_set_scrollbar_mode(page_parent, LV_SCROLLBAR_MODE_OFF); // 隐藏滚动条
 
-    // 绑定滑动事件 → 自动更新圆点
+    // 绑定滑动事件 → 自动更新圆点指示器
     lv_obj_add_event_cb(page_parent, scroll_event_cb, LV_EVENT_SCROLL, NULL);
 
-    // 创建样式
+    // 创建按钮按下样式（放大效果）
     static lv_style_t style_pressed;
     lv_style_init(&style_pressed);
     lv_style_set_transform_zoom(&style_pressed, 422);
 
-    // ========== 第一页 ==========
+    // ========== 第一页（地图、音乐、电话） ==========
     page[0] = lv_obj_create(page_parent);
     lv_obj_set_size(page[0], disp_w - 40, disp_h - 160);
     lv_obj_align(page[0], LV_ALIGN_TOP_LEFT, 0, 0);
@@ -454,7 +527,7 @@ void applist_start(void) {
     lv_imgbtn_set_src(phone_btn, LV_IMGBTN_STATE_RELEASED, NULL, "S:/IOT/tao/picture/phone.png", NULL);
     lv_obj_add_event_cb(phone_btn, phone_btn_cb, LV_EVENT_CLICKED, NULL);
 
-    // ========== 第二页 ==========
+    // ========== 第二页（小说、设置） ==========
     page[1] = lv_obj_create(page_parent);
     lv_obj_set_size(page[1], disp_w - 40, disp_h - 160);
     lv_obj_align(page[1], LV_ALIGN_TOP_LEFT, disp_w - 40, 0);
@@ -482,7 +555,7 @@ void applist_start(void) {
     lv_obj_add_style(set_btn, &style_pressed, LV_STATE_PRESSED);
     lv_imgbtn_set_src(set_btn, LV_IMGBTN_STATE_RELEASED, NULL, "S:/IOT/tao/picture/set.png", NULL);
 
-    // ========== 第三页 ==========
+    // ========== 第三页（更多） ==========
     page[2] = lv_obj_create(page_parent);
     lv_obj_set_size(page[2], disp_w - 40, disp_h - 160);
     lv_obj_align(page[2], LV_ALIGN_TOP_LEFT, 2 * (disp_w - 40), 0);
@@ -517,10 +590,16 @@ void applist_start(void) {
     update_indicator(0);
 }
 
-/********************时间设置功能（使用lv_roller组件）*/
+/******************** 时间设置功能（使用lv_roller组件）********************/
 #if top_icon_start
 
-// 确认按钮回调 - 更新menu中的时间显示
+/**
+ * @brief 确认按钮回调 - 更新时间显示
+ * 
+ * 获取滚轮选中的值并更新全局时间变量和显示标签
+ * 
+ * @param e LVGL事件对象
+ */
 static void confirm_time_cb(lv_event_t *e) {
     // 获取滚轮选中的值并更新全局变量
     global_hour = lv_roller_get_selected(g_roller_hour);
@@ -534,6 +613,11 @@ static void confirm_time_cb(lv_event_t *e) {
     }
 }
 
+/**
+ * @brief 时间设置功能入口
+ * 
+ * 创建时间设置界面，使用滚轮组件选择小时和分钟
+ */
 void set_start(void) {
     // 获取屏幕分辨率
     lv_coord_t disp_w = lv_disp_get_hor_res(NULL);
@@ -569,7 +653,7 @@ void set_start(void) {
     lv_obj_set_style_text_color(label_title, lv_color_hex(0x2196F3), 0);
     lv_obj_align(label_title, LV_ALIGN_TOP_MID, 0, 30);
 
-    // 容器
+    // 容器（用于水平排列滚轮）
     lv_obj_t *cont = lv_obj_create(lv_scr_act());
     lv_obj_set_size(cont, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_align(cont, LV_ALIGN_CENTER, 0, 0);
@@ -586,7 +670,7 @@ void set_start(void) {
     lv_obj_set_style_text_font(label_h, &chinese_ziku, 0);
     lv_obj_set_style_text_color(label_h, lv_color_hex(0xFFFFFF), 0);
     
-    // 小时滚轮
+    // 小时滚轮（00-23）
     g_roller_hour = lv_roller_create(cont);
     lv_roller_set_options(g_roller_hour,
                            "00\n01\n02\n03\n04\n05\n06\n07\n08\n09\n10\n11\n"
@@ -603,7 +687,7 @@ void set_start(void) {
     lv_obj_set_style_text_color(label_m, lv_color_hex(0xFFFFFF), 0);
     lv_obj_align_to(label_m, g_roller_hour, LV_ALIGN_OUT_RIGHT_MID, 30, 0);
     
-    // 分钟滚轮
+    // 分钟滚轮（00-59）
     g_roller_min = lv_roller_create(cont);
     lv_roller_set_options(g_roller_min,
                            "00\n01\n02\n03\n04\n05\n06\n07\n08\n09\n10\n"

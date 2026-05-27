@@ -32,7 +32,7 @@ extern void quote_start(void);
 extern void phone_start(void);
 
 // 音乐应用启动函数
-extern void music_start(void);
+//extern void music_start(void);
 
 // 停止音乐播放器定时器
 extern void music_stop_timers(void);
